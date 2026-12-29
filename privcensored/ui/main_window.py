@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from ..body import PARTS, BodyDetector
 from ..detector import Face, FaceDetector, Nudge, same_face
 from ..effects import (
-    EFFECTS, REGIONS, Layer, apply_layers, is_moving, layer_covers, region_areas, wants_body,
+    EFFECTS, REGIONS, Layer, apply_layers, is_moving, layer_areas, wants_body,
 )
 from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
@@ -882,14 +882,13 @@ class MainWindow(QMainWindow):
 
     def _covers(self, faces: list[Face]) -> list[Cover]:
         """Outlines of what is drawn, for dragging. Layers on one spot share one."""
-        covers = []
-        for face in faces:
-            seen = set()
-            for layer in self.file.layers:
-                if face.enabled and layer_covers(layer, face) and layer.region not in seen:
-                    seen.add(layer.region)
+        covers, seen = [], set()
+        for layer in self.file.layers:
+            if layer.region not in seen:
+                seen.add(layer.region)
+                for face, areas in layer_areas(faces, layer):
                     nudge = face.adjust.get(layer.region, Nudge())
-                    covers += [Cover(face.person, layer.region, a, nudge) for a in region_areas(face, layer)]
+                    covers += [Cover(face.person, layer.region, area, nudge) for area in areas]
         return covers
 
     def _say(self, text: str, warn: bool = False) -> None:

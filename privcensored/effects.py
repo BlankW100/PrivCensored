@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from .body import PARTS
+from .body import CHESTS, PARTS, pair_chests
 from .detector import Face, Nudge
 
 FACE_REGIONS = {"face": "Full face", "eyes": "Eyes", "mouth": "Mouth"}
@@ -51,6 +51,12 @@ SCRIPT_FONTS = {
     "other": [("segoeuib.ttf", 0), ("arialbd.ttf", 0), ("DejaVuSans-Bold.ttf", 0)],
 }
 
+CHEST_STYLES = {
+    "bar": "One box over both",
+    "each": "A box on each",
+    "nipples": "Nipples only",
+}
+
 MAX_PATCH = 1200
 
 
@@ -66,6 +72,7 @@ class Layer:
     rotate: int = 0  # degrees, on top of the head tilt
     offset_x: int = 0  # % of face width
     offset_y: int = 0
+    chest: str = "bar"  # see CHEST_STYLES
     corner: int = 0  # 0 = square corners, 100 = oval
     # Mosaic
     blocks: int = 8  # blocks across the face
@@ -101,7 +108,7 @@ class Layer:
             if kind and isinstance(value, kind) and not isinstance(value, bool):
                 clean[key] = value
         layer = cls(**clean)
-        if layer.region not in REGIONS or layer.effect not in EFFECTS:
+        if layer.region not in REGIONS or layer.effect not in EFFECTS or layer.chest not in CHEST_STYLES:
             raise ValueError("Unknown region or effect in preset")
         return layer
 
@@ -157,7 +164,49 @@ def wants_body(layers: list[Layer]) -> bool:
     return any(layer.region in BODY_REGIONS for layer in layers)
 
 
-def region_areas(face: Face, layer: Layer) -> list[Area]:
+def layer_areas(faces: list[Face], layer: Layer) -> list[tuple[Face, list[Area]]]:
+    """Where a layer draws, for every face or part it covers."""
+    covered = [face for face in faces if face.enabled and layer_covers(layer, face)]
+    mates: dict[int, Face | None] = {}
+    if layer.chest != "each":
+        for left, right in pair_chests([f for f in faces if layer_covers(layer, f)]):
+            mates[id(left)] = right
+            if right:
+                mates[id(right)] = left
+    result = []
+    for face in covered:
+        mate = mates.get(id(face))
+        both = mate is not None and mate.enabled
+        if layer.chest == "bar" and both and face.person > mate.person:
+            continue  # the other side draws the box over both
+        alone = face.kind in CHESTS and mate is None
+        result.append((face, region_areas(face, layer, mate if both or layer.chest == "nipples" else None, alone)))
+    return result
+
+
+def _chest_spot(face: Face, layer: Layer, mate: Face | None, alone: bool):
+    """Middle, size and tilt of a chest cover."""
+    (cx, cy), w, h = face.centre, face.box_w, face.box_h
+    if layer.chest == "nipples":
+        # The model gives the whole breast. The nipple is near its middle, and a
+        # little further out, so this stays about half the size of the breast.
+        if mate:
+            out = np.array(face.centre) - mate.centre
+            cx, cy = np.array(face.centre) + out / max(1.0, np.hypot(*out)) * w * 0.1
+        return (float(cx), float(cy + h * 0.05)), w * 0.6, h * 0.5, 0.0
+    if layer.chest == "bar" and mate:
+        left, right = sorted((face, mate), key=lambda f: f.centre[0])
+        dx, dy = np.array(right.centre) - left.centre
+        middle = (np.array(left.centre) + right.centre) / 2
+        wide = np.hypot(dx, dy) + (left.box_w + right.box_w) / 2 * 1.35
+        return tuple(middle), wide, max(left.box_h, right.box_h) * 1.35, float(np.arctan2(dy, dx))
+    if layer.chest == "bar" and alone:
+        # The other side was not found. Reach far enough both ways to cover it.
+        return (cx, cy), w * 3.1, h * 1.4, 0.0
+    return (cx, cy), w * 1.4, h * 1.4, 0.0
+
+
+def region_areas(face: Face, layer: Layer, mate: Face | None = None, alone: bool = False) -> list[Area]:
     angle = face_angle(face)
     # The box is aligned with `turn`. Work out its size along the head's tilt.
     rest = _difference(angle, face.turn)
@@ -167,7 +216,10 @@ def region_areas(face: Face, layer: Layer) -> list[Area]:
     pts = face.points
     region = layer.region if points_reliable(face) else "face"  # fail safe
 
-    if face.kind != "face":
+    if face.kind in CHESTS:
+        middle, wide, tall, angle = _chest_spot(face, layer, mate, alone)
+        spots = [(middle, wide, tall)]
+    elif face.kind != "face":
         # Generous, because these boxes are less exact than faces.
         spots = [(face.centre, fw * 1.4, fh * 1.4)]
     elif region == "face":
@@ -515,11 +567,10 @@ def apply_layers(
     """Return a censored copy of a BGR frame."""
     out = frame.copy()
     for layer in layers:
-        for index, face in enumerate(faces):
-            if face.enabled and layer_covers(layer, face):
-                who = face.person if face.person >= 0 else index
-                for area in region_areas(face, layer):
-                    _draw(out, area, layer, min(face.box_w, face.box_h), who, time)
+        for index, (face, areas) in enumerate(layer_areas(faces, layer)):
+            who = face.person if face.person >= 0 else index
+            for area in areas:
+                _draw(out, area, layer, min(face.box_w, face.box_h), who, time)
     return out
 
 

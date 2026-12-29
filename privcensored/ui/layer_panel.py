@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..effects import (
-    BODY_REGIONS, EFFECTS, EMOJI_DIR, FONTS, LEVEL_NAMES, RANDOM_EMOJI, REGIONS, Layer, emoji_names, load_picture,
+    BODY_REGIONS, CHEST_STYLES, EFFECTS, EMOJI_DIR, FONTS, LEVEL_NAMES, RANDOM_EMOJI, REGIONS, Layer, emoji_names, load_picture,
     privacy_level, wants_body,
 )
 from .theme import LEVEL_COLORS
@@ -290,6 +290,8 @@ class LayerPanel(QFrame):
 
     def _build_form(self, form: QFormLayout, layer: Layer) -> None:
         self._choice(form, "Cover", "region", REGIONS, rebuild=True)
+        if layer.region in ("body", "breasts", "male_chest"):
+            self._choice(form, "Chest", "chest", CHEST_STYLES)
         self._style(form)
         effect = layer.effect
 
@@ -412,15 +414,21 @@ class LayerPanel(QFrame):
         if name == UPLOAD:
             path = self._ask_image()
             if path:
-                self.layers[:] = [Layer(effect="image", image_path=path)]
-                self._refresh_list(0)
+                self._replace_look([Layer(effect="image", image_path=path)])
             else:
                 self.preset_box.setCurrentIndex(0)
             return
         layers = self.saved.get(name) or BUILT_IN.get(name)
         if layers:
-            self.layers[:] = copy_look(layers)
-            self._refresh_list(0)
+            self._replace_look(copy_look(layers))
+
+    def _replace_look(self, layers: list[Layer]) -> None:
+        """A preset for faces leaves the 18+ layers alone, and the other way round."""
+        body = wants_body(layers)
+        kept = [layer for layer in self.layers if (layer.region in BODY_REGIONS) != body]
+        both = body and any(layer.region not in BODY_REGIONS for layer in layers)
+        self.layers[:] = layers if both else layers + kept
+        self._refresh_list(0)
 
     def _save_preset(self) -> None:
         name, ok = QInputDialog.getText(self, "Save look", "Preset name:")
