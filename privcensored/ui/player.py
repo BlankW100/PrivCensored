@@ -1,4 +1,4 @@
-"""Plays a censored video in the preview, using the same search as the export."""
+"""Plays a censored video in the preview, with the same tracked faces as the export."""
 from __future__ import annotations
 
 import threading
@@ -20,9 +20,11 @@ class Player(QThread):
     frame_ready = Signal(object, float, int)  # picture, time, faces covered
     failed = Signal(str)
 
-    def __init__(self, path: Path, start: float, layers: list[Layer], threshold: float):
+    def __init__(self, path: Path, start: float, layers: list[Layer], threshold: float,
+                 faces_at=None):
         super().__init__()
         self.path, self.start_at, self.threshold = path, start, threshold
+        self.faces_at = faces_at  # tracked faces, or None while still searching
         self.layers = layers  # replaced as a whole when the look changes
         self.show_original = False
         self._shown = threading.Event()
@@ -41,7 +43,7 @@ class Player(QThread):
         reader = None
         try:
             reader = VideoReader(self.path)
-            detector, hold = FaceDetector(self.threshold), HoldFilter()
+            detector = hold = None
             began = last_shown = None
             for time, picture in reader.play_from(self.start_at):
                 if self._stop.is_set():
@@ -53,10 +55,15 @@ class Player(QThread):
                 if behind > 0.05 and now - last_shown < 0.5:
                     continue
                 pixels = picture()
-                faces = hold.update(detector.detect_video(pixels), time)
+                if self.faces_at:
+                    faces = self.faces_at(time)
+                else:
+                    if detector is None:
+                        detector, hold = FaceDetector(self.threshold), HoldFilter()
+                    faces = hold.update(detector.detect_video(pixels), time)
                 pixels, small = shrink(pixels, faces, VIEW_SIDE)
                 if not self.show_original:
-                    pixels = apply_layers(pixels, small, self.layers, time, is_video=True)
+                    pixels = apply_layers(pixels, small, self.layers, time)
                 if last_shown is None:
                     began = perf_counter() - time  # do not count the start-up time
                 early = began + time - perf_counter()

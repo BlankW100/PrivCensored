@@ -23,6 +23,12 @@ QListWidget, QLineEdit { background: #1b1e21; border: 1px solid #4b535a; border-
 QListWidget:focus, QLineEdit:focus { border-color: #6fd8ca; }
 QListWidget::item { padding: 6px; border-radius: 4px; }
 QListWidget::item:selected { background: #1f5f58; color: #ffffff; }
+QToolButton#person { background: #23272b; border: 2px solid #37a597; border-radius: 6px; }
+QToolButton#person:hover { background: #343a40; }
+QToolButton#person:checked { border: 2px dashed #f2b85c; color: #f2b85c; }
+QToolButton#person:focus { background: #343a40; }
+QScrollBar:horizontal { background: transparent; height: 8px; }
+QScrollBar::handle:horizontal { background: #4b535a; border-radius: 4px; min-width: 30px; }
 QSlider { min-height: 20px; }
 QSlider::groove:horizontal { height: 4px; background: #4b535a; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #37a597; border-radius: 2px; }
@@ -33,7 +39,7 @@ QProgressBar::chunk { background: #23776c; border-radius: 5px; }
 QScrollBar:vertical { background: transparent; width: 10px; }
 QScrollBar::handle:vertical { background: #4b535a; border-radius: 5px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {
-    background: transparent; height: 0;
+    background: transparent; height: 0; width: 0;
 }
 """
 

@@ -10,6 +10,7 @@ from PySide6.QtCore import QThread, Signal
 from ..detector import Face, FaceDetector
 from ..effects import Layer
 from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path
+from ..tracking import Analysis, analyse
 
 
 @dataclass
@@ -19,6 +20,7 @@ class Job:
     threshold: float
     suffix: str
     faces: list[Face] | None = None  # photos the user has already checked
+    analysis: Analysis | None = None  # videos already searched
 
 
 class ExportWorker(QThread):
@@ -83,7 +85,12 @@ class ExportWorker(QThread):
             faces = job.faces if job.faces is not None else detector.detect_photo(pixels)
             export_photo(target, pixels, alpha, faces, job.layers)
             return any(face.enabled for face in faces)
+        analysis, share = job.analysis, 0.0
+        if analysis is None:
+            share = 0.5
+            analysis = analyse(job.source, detector, lambda p: report(p * share), self.isInterruptionRequested)
         _, with_faces = export_video(
-            job.source, target, job.layers, detector, self.quality, report, self.isInterruptionRequested
+            job.source, target, job.layers, analysis.faces_at, self.quality,
+            lambda p: report(share + p * (1 - share)), self.isInterruptionRequested,
         )
         return with_faces > 0

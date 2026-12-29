@@ -1,7 +1,7 @@
 """The main window: files on the left, preview in the middle, style on the right."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import perf_counter
 
@@ -18,10 +18,13 @@ from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
     export_suffix, is_image, load_image, output_path, shrink,
 )
+from ..tracking import Analysis
 from .export_worker import ExportWorker, Job
 from .layer_panel import LayerPanel, copy_look
+from .people_strip import PeopleStrip
 from .player import VIEW_SIDE, Player
 from .preview import Preview
+from .track_workers import AnalysisWorker, FollowWorker
 
 DEFAULT_SENSITIVITY = 40
 
@@ -33,7 +36,9 @@ class MediaFile:
     path: Path
     layers: list[Layer] = field(default_factory=lambda: [Layer()])
     sensitivity: int = DEFAULT_SENSITIVITY
-    faces: list[Face] | None = None  # photos only, once searched
+    faces: list[Face] | None = None  # photos, once searched
+    analysis: Analysis | None = None  # videos, once searched
+    outdated: Analysis | None = None  # choices to carry into the next search
 
     @property
     def threshold(self) -> float:
@@ -62,6 +67,8 @@ class MainWindow(QMainWindow):
         self.reader: VideoReader | None = None
         self.player: Player | None = None
         self.worker: ExportWorker | None = None
+        self.searcher: AnalysisWorker | None = None
+        self.follower: FollowWorker | None = None
 
         self.panel = LayerPanel()
         self.panel.changed.connect(self._look_changed)
@@ -93,6 +100,8 @@ class MainWindow(QMainWindow):
         self.glitch_timer = QTimer(self, interval=70)  # keeps a moving glitch moving
         self.glitch_timer.timeout.connect(self._render)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._play_or_pause)
+        delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.files, self._remove_file)
+        delete.setContext(Qt.ShortcutContext.WidgetShortcut)
         self._update_state()
 
     # --- layout ---
@@ -111,6 +120,7 @@ class MainWindow(QMainWindow):
         self.add_button = QPushButton("Add files...")
         self.add_button.clicked.connect(self._choose_files)
         self.remove_button = QPushButton("Remove from list")
+        self.remove_button.setToolTip("Delete key. The file itself stays on your PC")
         self.remove_button.clicked.connect(self._remove_file)
         box.addWidget(self.add_button)
         box.addWidget(self.remove_button)
@@ -136,6 +146,10 @@ class MainWindow(QMainWindow):
         row.addWidget(self.timeline, 1)
         row.addWidget(self.clock)
         box.addWidget(self.video_row)
+        self.people = PeopleStrip()
+        self.people.toggled.connect(self._toggle_person)
+        self.people.all_set.connect(self._cover_everyone)
+        box.addWidget(self.people)
 
         tools = QHBoxLayout()
         self.original = QPushButton("Show original")
@@ -232,7 +246,7 @@ class MainWindow(QMainWindow):
 
     def _remove_file(self) -> None:
         row = self.files.currentRow()
-        if row < 0:
+        if row < 0 or self.worker:
             return
         self.files.blockSignals(True)
         self.files.takeItem(row)
@@ -242,6 +256,7 @@ class MainWindow(QMainWindow):
 
     def _open_row(self, row: int) -> None:
         self._stop_player()
+        self._stop_search()
         for timer in (self.seek_timer, self.detect_timer, self.glitch_timer):
             timer.stop()
         if self.reader:
@@ -264,6 +279,10 @@ class MainWindow(QMainWindow):
                 else:
                     self.reader = VideoReader(file.path)
                     self._show_video_frame()
+                    if file.analysis is None:
+                        self._start_search()
+                    else:
+                        self.people.show_people(file.analysis)
             except Exception as error:
                 self.preview.message = f"{file.path.name} could not be opened.\n{error}"
             self.panel.show_look(file.layers, file.path.name)
@@ -307,6 +326,8 @@ class MainWindow(QMainWindow):
     # --- faces ---
 
     def _find(self, pixels) -> list[Face]:
+        if self.reader and self.file.analysis:
+            return self.file.analysis.faces_at(self.time)
         self.detector.threshold = self.file.threshold
         return self.detector.detect_video(pixels) if self.reader else self.detector.detect_photo(pixels)
 
@@ -319,6 +340,11 @@ class MainWindow(QMainWindow):
     def _detect_again(self) -> None:
         if self.frame is None or not self.file:
             return
+        if self.reader:
+            self._stop_search()
+            self.file.outdated = self.file.analysis or self.file.outdated
+            self.file.analysis = None
+            self._start_search()
         new = self._find(self.frame)
         if not self.reader:
             # Keep boxes drawn by hand and faces the user chose to leave visible.
@@ -332,6 +358,10 @@ class MainWindow(QMainWindow):
 
     def _toggle_face(self, index: int) -> None:
         face = self.faces[index]
+        if self.reader:
+            if self.file.analysis and face.person >= 0:
+                self._toggle_person(face.person)
+            return
         if face.manual:
             del self.faces[index]
         else:
@@ -340,14 +370,110 @@ class MainWindow(QMainWindow):
         self._update_info()
 
     def _set_drawing(self, on: bool) -> None:
+        if on and self.player:
+            self._play_or_pause()
         self.preview.drawing = on
         self._update_info()
 
     def _add_box(self, *box) -> None:
-        self.faces.append(Face.from_box(*(value / self.view_scale for value in box)))
+        box = [value / self.view_scale for value in box]
         self.draw_button.setChecked(False)
+        if self.reader:
+            self._follow(box)
+            return
+        self.faces.append(Face.from_box(*box))
         self._render()
         self._update_info()
+
+    # --- people in videos ---
+
+    def _start_search(self) -> None:
+        self.searcher = AnalysisWorker(self.file.path, self.file.threshold)
+        self.searcher.progress.connect(self._on_search_progress)
+        self.searcher.ready.connect(self._on_search_done)
+        self.searcher.failed.connect(self._on_search_failed)
+        self.people.show_people(None, "Finding people... 0%")
+        self.searcher.start()
+
+    def _stop_search(self) -> None:
+        workers, self.searcher, self.follower = (self.searcher, self.follower), None, None
+        for worker in workers:
+            if worker:
+                worker.stop()
+
+    def _on_search_progress(self, percent: int) -> None:
+        if self.sender() is self.searcher:
+            self.people.title.setText(f"Finding people... {percent}%  You can already press Play.")
+
+    def _on_search_failed(self, text: str) -> None:
+        if self.sender() is self.searcher:
+            self.searcher = None
+            self.people.show_people(None, f"The search stopped: {text}")
+
+    def _on_search_done(self, analysis: Analysis) -> None:
+        if self.sender() is not self.searcher:
+            return
+        self.searcher.wait()
+        self.searcher = None
+        if self.file.outdated:
+            analysis.adopt(self.file.outdated)
+            self.file.outdated = None
+        self.file.analysis = analysis
+        if self.player:
+            self.player.faces_at = analysis.faces_at
+        self._people_changed(rebuild=True)
+        self._update_state()
+
+    def _people_changed(self, rebuild: bool = False) -> None:
+        if rebuild:
+            self.people.show_people(self.file.analysis)
+        else:
+            self.people.refresh(self.file.analysis)
+        if not self.player:
+            self.faces = self.file.analysis.faces_at(self.time)
+            self._render()
+            self._update_info()
+
+    def _toggle_person(self, number: int) -> None:
+        analysis = self.file.analysis
+        person = next(p for p in analysis.people if p.number == number)
+        if person.drawn:  # like in photos, clicking a drawn box takes it away
+            analysis.remove(number)
+            self._people_changed(rebuild=True)
+            return
+        analysis.visible = analysis.visible ^ {number}
+        self._people_changed()
+
+    def _cover_everyone(self, cover: bool) -> None:
+        analysis = self.file.analysis
+        analysis.visible = frozenset() if cover else frozenset(p.number for p in analysis.people if not p.drawn)
+        self._people_changed()
+
+    def _follow(self, box) -> None:
+        self.follower = FollowWorker(self.file.path, self.file.analysis, self.time, box)
+        self.follower.ready.connect(self._on_followed)
+        self.follower.failed.connect(self._on_follow_failed)
+        self._update_state(info=False)
+        self._say("Following the box through the video...")
+        self.follower.start()
+
+    def _on_follow_failed(self, text: str) -> None:
+        if self.sender() is self.follower:
+            self.follower = None
+            self._update_state(info=False)
+            self._say(f"The box could not be followed: {text}", warn=True)
+
+    def _on_followed(self, faces: dict, thumb) -> None:
+        if self.sender() is not self.follower:
+            return
+        self.follower.wait()
+        self.follower = None
+        analysis = self.file.analysis
+        person = analysis.add_drawn(faces, thumb)
+        self._people_changed(rebuild=True)
+        self._update_state(info=False)
+        start, end = _clock(analysis.times[person.first]), _clock(analysis.times[person.last])
+        self._say(f"The box is followed from {start} to {end}. Check it with Play, and draw again where it stops.")
 
     # --- video ---
 
@@ -364,6 +490,7 @@ class MainWindow(QMainWindow):
         except Exception as error:
             self._say(f"This part of the video could not be read: {error}", warn=True)
             return
+        self.time = self.reader.position  # the exact frame that is shown
         self._set_frame(pixels, self._find(pixels))
         self._show_clock()
         self._render()
@@ -383,7 +510,8 @@ class MainWindow(QMainWindow):
         if self.timeline.value() >= 995:
             start = 0.0
         self.glitch_timer.stop()
-        self.player = Player(self.file.path, start, copy_look(self.file.layers), self.file.threshold)
+        self.player = Player(self.file.path, start, copy_look(self.file.layers), self.file.threshold,
+                             self.file.analysis and self.file.analysis.faces_at)
         self.player.show_original = self.original.isChecked()
         self.player.frame_ready.connect(self._on_play_frame)
         self.player.failed.connect(lambda text: self._say(f"Playback stopped: {text}", warn=True))
@@ -431,11 +559,12 @@ class MainWindow(QMainWindow):
             moving = is_moving(self.file.layers) and any(f.enabled for f in faces)
             time = perf_counter() if moving else self.time
             try:
-                picture = apply_layers(picture, faces, self.file.layers, time, is_video=self.reader is not None)
+                picture = apply_layers(picture, faces, self.file.layers, time)
             except (OSError, ValueError) as error:
                 self._say(str(error), warn=True)
                 moving = False
-        self.preview.set_frame(picture, faces, picture is not None and self.reader is None)
+        editable = self.reader is None or bool(self.file.analysis)
+        self.preview.set_frame(picture, faces, picture is not None and editable)
         if moving != self.glitch_timer.isActive():
             self.glitch_timer.start() if moving else self.glitch_timer.stop()
 
@@ -451,11 +580,11 @@ class MainWindow(QMainWindow):
             return
         active = sum(face.enabled for face in self.faces)
         found = f"{active} face{'' if active == 1 else 's'} covered"
-        if self.reader:
+        if self.preview.drawing:
+            self._say("Drag a box over the missed face.")
+        elif self.reader:
             self._say(f"{found} in this frame. Press Play to check the whole video before you share it.",
                       warn=not active)
-        elif self.preview.drawing:
-            self._say("Drag a box over the missed face.")
         else:
             self._say(f"{found}. Click a face to leave it visible, or draw a box over one that was missed.",
                       warn=not active)
@@ -464,7 +593,9 @@ class MainWindow(QMainWindow):
         busy = self.worker is not None
         self.video_row.setVisible(self.reader is not None)
         self.play_button.setEnabled(not busy)
-        self.draw_button.setEnabled(self.frame is not None and self.reader is None)
+        self.people.setVisible(self.reader is not None)
+        searched = self.reader is None or (self.file.analysis is not None and self.follower is None)
+        self.draw_button.setEnabled(self.frame is not None and searched)
         self.original.setEnabled(self.frame is not None)
         self.add_button.setEnabled(not busy)
         self.remove_button.setEnabled(bool(self.media) and not busy)
@@ -546,11 +677,13 @@ class MainWindow(QMainWindow):
 
     def _start(self, files: list[MediaFile], target: Path, mode: str) -> None:
         self._stop_player()
+        self._stop_search()  # the export searches whatever is left
         self.export_folder = target if mode == "folder" else target.parent
         self.settings.setValue("export_folder", str(self.export_folder))
         jobs = [
             Job(f.path, copy_look(f.layers), f.threshold, self._suffix(f),
-                None if f.faces is None else [face.scaled(1) for face in f.faces])
+                None if f.faces is None else [face.scaled(1) for face in f.faces],
+                f.analysis and replace(f.analysis))
             for f in files
         ]
         self.worker = ExportWorker(jobs, target, mode, self.quality.currentData())
@@ -567,6 +700,8 @@ class MainWindow(QMainWindow):
     def _on_finished(self, count: int, notes: list, cancelled: bool) -> None:
         self.worker.wait()
         self.worker = None
+        if self.reader and self.file.analysis is None:
+            self._start_search()
         self._update_state()
         box = QMessageBox(self)
         box.setWindowTitle("PrivCensored")
@@ -584,6 +719,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._stop_player()
+        self._stop_search()
         if self.worker:
             self.worker.requestInterruption()
             self.worker.wait()
