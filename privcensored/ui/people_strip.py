@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QImage, QPixmap
+from PySide6.QtGui import QAction, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
 
 
@@ -36,6 +36,7 @@ class PeopleStrip(QWidget):
     picked = Signal(int)
     toggled = Signal(int)
     time_clicked = Signal(int)
+    details_wanted = Signal(int)
     all_set = Signal(bool)  # True covers everyone
 
     def __init__(self):
@@ -101,6 +102,10 @@ class PeopleStrip(QWidget):
             picture.setFixedSize(84, 78)
             picture.setText(card.name)
             picture.setToolTip(card.tip or card.name)
+            picture.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+            details = QAction("Copy details for a bug report", picture)
+            details.triggered.connect(lambda _=False, n=card.person: self.details_wanted.emit(n))
+            picture.addAction(details)
             picture.clicked.connect(lambda _=False, n=card.person: self.picked.emit(n))
             switch = QPushButton(objectName="switch")
             switch.setFixedSize(84, 24)

@@ -1,6 +1,7 @@
 """The main window: files on the left, preview in the middle, style on the right."""
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -13,10 +14,11 @@ from PySide6.QtWidgets import (
     QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
+from .. import __version__
 from ..body import PARTS, BodyDetector
 from ..detector import Face, FaceDetector, Nudge, same_face
 from ..effects import (
-    EFFECTS, REGIONS, Layer, apply_layers, is_moving, layer_areas, wants_body,
+    EFFECTS, REGIONS, Layer, apply_layers, face_angle, is_moving, layer_areas, points_reliable, wants_body,
 )
 from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
@@ -211,6 +213,7 @@ class MainWindow(QMainWindow):
         box.addWidget(self.video_row)
         self.people = PeopleStrip()
         self.people.picked.connect(self._pick)
+        self.people.details_wanted.connect(self._copy_details)
         self.people.time_clicked.connect(self._go_to_start)
         self.people.toggled.connect(self._toggle_person)
         self.people.all_set.connect(self._cover_everyone)
@@ -565,6 +568,26 @@ class MainWindow(QMainWindow):
         self.people.select(person)
         self._update_tools()
         self._update_info()
+
+    def _copy_details(self, person: int) -> None:
+        """Numbers only, so a problem can be reported without showing the picture."""
+        if self.reader:
+            analysis = self.file.analysis
+            found = next(p for p in analysis.people if p.number == person)
+            lines = [(analysis.times[i], face) for i, face in sorted(found.faces.items())]
+            lines = lines[:: max(1, len(lines) // 40)]
+        else:
+            lines = [(0.0, face) for face in self.file.faces if face.person == person]
+        height, width = self.frame.shape[:2]
+        text = [f"PrivCensored {__version__}, picture {width}x{height}, sensitivity {self.file.sensitivity}",
+                f"{self.file.summary().splitlines()[1]}", "time  x y w h  tilt  score  eyes clear"]
+        text += [
+            f"{time:.2f}  {face.x:.0f} {face.y:.0f} {face.box_w:.0f} {face.box_h:.0f}  "
+            f"{math.degrees(face_angle(face)):.0f}  {face.score:.2f}  {'yes' if points_reliable(face) else 'no'}"
+            for time, face in lines
+        ]
+        QApplication.clipboard().setText("\n".join(text))
+        self._say("Details copied. They hold only numbers, no picture and no file name.")
 
     def _go_to(self, index: int) -> None:
         """Show one frame of the open video."""
