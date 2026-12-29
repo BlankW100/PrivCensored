@@ -729,8 +729,8 @@ class _Make:
     def __call__(self) -> FaceDetector | BodyDetector:
         setup = self.setup
         if self.kind == "face":
-            return FaceDetector(self.threshold, setup.light, setup.gpu)
-        return BodyDetector(self.threshold, setup.light, setup.gpu, setup.large)
+            return FaceDetector(self.threshold, setup.light, setup.gpu, streams=True)
+        return BodyDetector(self.threshold, setup.light, setup.gpu, setup.large, streams=True)
 
 
 def _look_ahead(reader: VideoReader, tracker: Tracker, rate: float, helper, cancelled):

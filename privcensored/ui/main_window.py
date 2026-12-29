@@ -761,7 +761,7 @@ class MainWindow(QMainWindow):
     def _gpu_tested(self, test) -> None:
         self.gpu_tester.wait()
         self.gpu_tester = None
-        self.options.gpu.setText("Use graphics card")
+        self.options.gpu.setText("Use graphics card for the heavy models")
         self.options.gpu.setEnabled(True)
         self.options.gpu.setChecked(test.usable)
         self.settings.setValue("gpu", test.usable)
@@ -1223,6 +1223,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._stop_player()
         self._stop_follow()
+        if self.options.engine_worker:
+            self.options.engine_worker.wait()
         if self.gpu_tester:
             self.hide()
             self.gpu_tester.wait()

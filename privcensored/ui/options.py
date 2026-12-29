@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from ..body import has_big_model
 from ..tracking import DETECTORS, SearchSetup
+from .track_workers import EngineWorker
 
 # Name -> (in the menu, on the options page, speed 1-3, accuracy 1-3).
 DETECTOR_TEXTS = {
@@ -50,11 +51,14 @@ class Options(QDialog):
         box.addWidget(QLabel("Model for 18+ body parts", objectName="heading"))
         box.addWidget(self._group(CHECK_TEXTS, self.set_check))
         box.addWidget(self._hint(
-            "Large finds somewhat more in blurry and noisy pictures, but 18+ searches take several times as long."
+            "Large finds somewhat more in blurry and noisy pictures, but 18+ searches take longer."
         ))
         box.addSpacing(8)
-        box.addWidget(QLabel("Graphics card", objectName="heading"))
-        self.gpu = QCheckBox("Use graphics card")
+        box.addWidget(QLabel("Engine", objectName="heading"))
+        self.engine_text = self._hint("The fastest way for this PC is chosen by itself.")
+        self.engine_worker: EngineWorker | None = None
+        box.addWidget(self.engine_text)
+        self.gpu = QCheckBox("Use graphics card for the heavy models")
         self.gpu.setToolTip("Tests your graphics card first. It is used only if it is correct and faster")
         self.gpu.setChecked(settings.value("gpu", False, type=bool))
         box.addWidget(self.gpu)
@@ -90,6 +94,15 @@ class Options(QDialog):
         self._refresh()
 
     # --- page ---
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self.engine_worker:  # once, and in the background: it loads the large model
+            self.engine_worker = EngineWorker()
+            self.engine_worker.ready.connect(
+                lambda name: self.engine_text.setText(f"Chosen for the large 18+ model on this PC: {name}")
+            )
+            self.engine_worker.start()
 
     @staticmethod
     def _hint(text: str) -> QLabel:

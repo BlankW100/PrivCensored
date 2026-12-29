@@ -825,3 +825,41 @@ def test_the_large_model_is_shipped_and_optional():
     detector = BodyDetector(large=True)
     assert detector.detect_photo(blank) == [] and not detector._big_failed
     assert BodyDetector()._big_failed, "the small model is the default"
+
+
+def test_the_fast_engine_never_calls_home():
+    """OpenVINO brings a package that reports usage. The app must keep it out."""
+    import subprocess, sys
+
+    code = (
+        "import socket, sys\n"
+        "def no(*a, **k): raise SystemExit('network used')\n"
+        "socket.getaddrinfo = socket.socket.connect = no\n"
+        "from privcensored import engine\n"
+        "import numpy as np\n"
+        "engine.Net('nudenet_640m.onnx').run(np.zeros((1, 3, 640, 640), np.float32))\n"
+        "assert sys.modules.get('openvino_telemetry') is None\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+def test_all_ways_to_run_a_model_agree(monkeypatch):
+    from privcensored import engine
+
+    for name in ("nudenet_640m",):
+        blob, right = engine.reference(name)
+        assert right.max() > 0.5, "the reference must contain something to recognise"
+        for streams in (True, False):
+            net = engine.Net(name + ".onnx", streams=streams)
+            assert net._fast and np.abs(engine.summary(net.run(blob)) - right).max() < 0.15
+
+
+def test_an_engine_with_wrong_answers_is_not_used(monkeypatch):
+    from privcensored import engine
+
+    real = engine._FastModel.run
+    monkeypatch.setattr(engine._FastModel, "_loaded", {})
+    monkeypatch.setattr(engine._FastModel, "run", lambda self, blob: [a * 0 for a in real(self, blob)])
+    net = engine.Net("nudenet_640m.onnx")
+    blob, right = engine.reference("nudenet_640m")
+    assert net._fast is None and np.abs(engine.summary(net.run(blob)) - right).max() < 0.01

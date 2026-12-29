@@ -107,20 +107,45 @@ more like a foot, an armpit, a belly or something covered.
 | | How it works | Use it for |
 |---|---|---|
 | Small | NudeNet 320n finds parts and checks them from several distances | Everyday use. The default |
-| Large | NudeNet 640m also searches, and has the last word | Files that matter. Several times slower |
+| Large | NudeNet 640m also searches, and has the last word | Files that matter. About half as fast |
 
-How they did on small home-made tests: 57 altered copies of three artworks (114 breasts to
+How they did on small home-made tests, run on an Intel i7: 57 altered copies of three artworks (114 breasts to
 find) and 236 altered ordinary pictures. Real photos and videos will differ.
 
 | | Found | Ordinary pictures with a false match |
 |---|---|---|
 | Without the check (0.8 and older) | 81% | 43 (18%) |
-| Small | 76% | 4 (2%) |
-| Large | 82% | 5 (2%), all of one blurred shirt |
+| Small | 76% | 3 (1%) |
+| Large | 80% | None |
 
-**Use graphics card**, also in Options (Windows, off by default, experimental), moves the
-heaviest model to a DirectX 12 graphics card. The app tests the card first, and uses it only if
-the results are right and faster.
+## The engine: fast without any setup
+
+The app finds the fastest way to run the large model on your PC by itself. There is nothing to
+install or set up: no administrator rights, no drivers, no change to PATH. All of it lives in
+the project folder, and nothing goes online.
+
+- **Compact copy.** The large model is stored in 8-bit numbers (INT8) and runs on OpenVINO,
+  which uses the special instructions of recent processors. 26 MB instead of 104.
+- **Loaded once, shared by all.** Every search uses the same copy, on as many threads as the
+  Power setting allows.
+- **Checked before use.** The engine must recognise a known picture on your processor first. If
+  not, the app quietly goes back to the full model on OpenCV: slower, but right.
+- **Offline.** OpenVINO comes with a package that reports usage. The app blocks it, and a test
+  makes sure of that.
+
+18+ searches with the large model on an Intel i7-13620H, using 4 threads:
+
+| | 0.10 | 0.11 |
+|---|---|---|
+| Clip of a nude statue | 2.6 pictures/s | 8.6 pictures/s |
+| Clip without nudity | 11.9 pictures/s | 41.4 pictures/s |
+
+The small models stay in full precision: they gained no speed, and compact copies missed some
+faint faces.
+
+**Use graphics card** in Options (Windows, off by default, experimental) moves the heaviest work
+to the graphics card. The app tests the card first, and uses it only if the results are right
+and faster.
 
 ## Power
 

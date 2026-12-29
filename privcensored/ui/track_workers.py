@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from ..media import Cancelled
-from ..engine import gpu_test
+from ..engine import engine_name, gpu_test
 from ..tracking import Analysis, SearchSetup, follow_box, search_video
 
 
@@ -54,6 +54,13 @@ class GpuTestWorker(_Worker):
 
     def work(self) -> None:
         self.ready.emit(gpu_test())
+
+
+class EngineWorker(_Worker):
+    ready = Signal(str)
+
+    def work(self) -> None:
+        self.ready.emit(engine_name())
 
 
 class FollowWorker(_Worker):

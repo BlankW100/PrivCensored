@@ -167,7 +167,8 @@ class FaceDetector:
     TURNS = (45, -45, 90, -90, 135, -135, 180)
     VIDEO_TURNS = (45, -45, 90, -90)
 
-    def __init__(self, threshold: float = 0.6, light: bool = False, gpu: bool = False):
+    def __init__(self, threshold: float = 0.6, light: bool = False, gpu: bool = False,
+                 streams: bool = False):
         self.threshold = threshold
         self.light = light  # videos: YuNet searches, CenterFace only gives second opinions
         self._frames = 0
@@ -176,7 +177,7 @@ class FaceDetector:
         self._net = cv2.FaceDetectorYN.create(
             "onnx", model, np.empty(0, np.uint8), (320, 320), threshold, 0.3, 5000
         )
-        self._center = Net("centerface.onnx", gpu)
+        self._center = Net("centerface.onnx", gpu, streams)
 
     @staticmethod
     def _turned(frame: np.ndarray, longest: int, degrees: float, offset):

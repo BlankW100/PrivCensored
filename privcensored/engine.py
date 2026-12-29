@@ -1,13 +1,22 @@
-"""Runs the models, on the processor or on the graphics card.
+"""Runs the models. Picks the fastest way this PC offers, by itself.
 
-OpenCV runs them on the processor. If onnxruntime-directml is installed, any
-DirectX 12 graphics card can take over the heavy full-picture searches. Both
-give the same results. The card is used only after a test has shown that it
-gives the right answers and is faster.
+1. OpenVINO on the processor, for the large 18+ model. It uses an INT8 copy
+   (`*_int8.xml`): the numbers take 8 bits instead of 32, which recent processors
+   calculate several times faster. One copy serves all searches at once.
+2. OpenCV on the processor, for the small models. They were not faster with 1,
+   and their INT8 copies missed faint faces and parts. It also takes over the
+   large model if 1 does not work on this PC.
+3. The graphics card, only if the user turns it on and a test shows that it
+   gives the right answers and is faster.
+
+Everything is an ordinary Python package inside the app's own folder. Nothing
+needs administrator rights, a driver install or a change to PATH.
 """
 from __future__ import annotations
 
 import json
+import os
+import queue
 import subprocess
 import sys
 import threading
@@ -20,8 +29,12 @@ import numpy as np
 
 MODELS = Path(__file__).parent / "models"
 GPU_PROVIDER = "DmlExecutionProvider"
-# A laptop often has two graphics chips. Try to get the fast one.
-CARDS = ({"performance_preference": "high_performance", "device_filter": "gpu"}, {"device_id": "1"}, {"device_id": "0"})
+# A laptop often has two graphics chips. Try to get the fast one first. The last
+# way reaches chips by Intel only.
+CARDS = (
+    {"performance_preference": "high_performance", "device_filter": "gpu"}, {"device_id": "1"}, {"device_id": "0"},
+    {"openvino": "GPU"},
+)
 
 
 @dataclass(frozen=True)
@@ -35,12 +48,113 @@ _lock = threading.Lock()
 _result: GpuTest | None = None
 
 
+# --- Processor, fast ------------------------------------------------------------
+
+
+def _load_openvino():
+    """OpenVINO, or None. Its package for usage statistics is kept out: loading
+    it is enough to make it call home, and this app stays offline."""
+    if "openvino" not in sys.modules:
+        sys.modules["openvino_telemetry"] = None
+    try:
+        import openvino
+    except Exception:
+        return None
+    return openvino
+
+
+def summary(result) -> np.ndarray:
+    """The strongest answer for each class."""
+    first = result[0][0]
+    return first[4:].max(1) if first.ndim == 2 else np.array([first.max()])
+
+
+def reference(name: str) -> tuple[np.ndarray, np.ndarray]:
+    """A photo of an astronaut (NASA, public domain), prepared for this model,
+    and what the full model sees in it."""
+    with np.load(MODELS / "check.npz") as data:
+        size = 640 if "640" in name else 320
+        photo = cv2.resize(data["photo"], (size, size), interpolation=cv2.INTER_LINEAR)
+        scale = 1.0 if name == "centerface" else 1 / 255
+        return cv2.dnn.blobFromImage(photo, scale, swapRB=True), data[name]
+
+
+class _FastModel:
+    """An INT8 model, loaded once and shared by all threads.
+
+    `streams` True is for videos: many pictures at the same time, one thread
+    each. False is for photos: one picture, spread over all threads.
+    """
+
+    _loaded: dict[tuple, _FastModel | None] = {}
+    _loading = threading.Lock()
+
+    def __init__(self, path: Path, streams: bool):
+        openvino = _load_openvino()
+        if openvino is None:
+            raise RuntimeError("OpenVINO is not installed")
+        self.streams = streams
+        threads = os.cpu_count() or 1
+        core = openvino.Core()
+        self._model = core.compile_model(core.read_model(path), "CPU", {
+            "INFERENCE_NUM_THREADS": threads, "NUM_STREAMS": threads if streams else 1, "ENABLE_CPU_PINNING": False,
+            "ENABLE_HYPER_THREADING": True,  # it would use only half the threads otherwise
+        })
+        self._free: queue.SimpleQueue = queue.SimpleQueue()
+        self._check(path.name.split(".")[0].replace("_int8", ""))
+
+    def _check(self, name: str) -> None:
+        """Does it recognise a known picture on this processor? A wrong engine
+        does not crash, it quietly finds nothing, and then nothing is covered."""
+        blob, right = reference(name)
+        if np.abs(summary(self.run(blob)) - right).max() > 0.15:
+            raise RuntimeError("wrong results on this processor")
+
+    def run(self, blob: np.ndarray) -> list[np.ndarray]:
+        try:
+            request = self._free.get_nowait()
+        except queue.Empty:
+            request = self._model.create_infer_request()
+        try:
+            result = request.infer([blob], share_inputs=True, share_outputs=True)
+            return [np.array(result[i]) for i in range(len(self._model.outputs))]
+        finally:
+            self._free.put(request)
+
+    @classmethod
+    def get(cls, name: str, streams: bool) -> _FastModel | None:
+        """None if this PC or this model cannot do it."""
+        path = MODELS / name.replace(".onnx", "_int8.xml")
+        if not path.exists():
+            return None
+        with cls._loading:
+            if (path, streams) not in cls._loaded:
+                try:
+                    cls._loaded[path, streams] = cls(path, streams)
+                except Exception:
+                    cls._loaded[path, streams] = None
+            return cls._loaded[path, streams]
+
+
+# --- Graphics card --------------------------------------------------------------
+
+
 class _CardModel:
     """One model on the graphics card, shared by all searches, one at a time."""
 
     _loaded: dict[str, _CardModel] = {}
 
     def __init__(self, name: str, card: int):
+        self.lock = threading.Lock()
+        if "openvino" in CARDS[card]:
+            openvino = _load_openvino()
+            if openvino is None:
+                raise RuntimeError("OpenVINO is not installed")
+            core = openvino.Core()
+            request = core.compile_model(core.read_model(MODELS / name), CARDS[card]["openvino"]).create_infer_request()
+            count = len(request.model_outputs)
+            self._run = lambda blob: [np.array(request.infer([blob])[i]) for i in range(count)]
+            return
         import onnxruntime as ort
 
         ort.disable_telemetry_events()  # this app reports nothing to anyone
@@ -48,17 +162,16 @@ class _CardModel:
         options.log_severity_level = 3
         options.enable_mem_pattern = False  # DirectML needs these two
         options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        self.session = ort.InferenceSession(
+        session = ort.InferenceSession(
             str(MODELS / name), options, providers=[(GPU_PROVIDER, CARDS[card]), "CPUExecutionProvider"]
         )
-        if GPU_PROVIDER not in self.session.get_providers():
+        if GPU_PROVIDER not in session.get_providers():
             raise RuntimeError("it could not be started")
-        self.input = self.session.get_inputs()[0].name
-        self.lock = threading.Lock()
+        self._run = lambda blob: session.run(None, {session.get_inputs()[0].name: blob})
 
     def run(self, blob: np.ndarray):
         with self.lock:
-            return self.session.run(None, {self.input: blob})
+            return self._run(blob)
 
     @classmethod
     def get(cls, name: str, card: int) -> _CardModel:
@@ -69,17 +182,23 @@ class _CardModel:
 
 
 class Net:
-    """One model. Not to be shared between threads."""
+    """One model, run in the best way there is. Not to be shared between threads."""
 
-    def __init__(self, name: str, gpu: bool = False):
-        self._cpu = cv2.dnn.readNetFromONNX(np.frombuffer((MODELS / name).read_bytes(), np.uint8))
-        self._names = self._cpu.getUnconnectedOutLayersNames()
+    def __init__(self, name: str, gpu: bool = False, streams: bool = False):
+        self._name = name
+        self._cpu = None
+        self._fast = _FastModel.get(name, streams)
         self._card = None
         if gpu and (test := gpu_test()).usable:
             try:
                 self._card = _CardModel.get(name, test.card)
             except Exception:
                 pass  # keep going on the processor
+
+    @property
+    def parallel(self) -> bool:
+        """May several threads use this at the same time, and does it help?"""
+        return bool(self._fast and self._fast.streams and not self._card)
 
     def run(self, blob: np.ndarray, whole: bool = False):
         """`whole` marks full pictures. Small crops change size all the time,
@@ -89,8 +208,21 @@ class Net:
                 return self._card.run(blob)
             except Exception:  # for example the driver was reset
                 self._card = None
+        if self._fast:
+            try:
+                return self._fast.run(blob)
+            except Exception:
+                self._fast = None
+        if self._cpu is None:  # loaded late, because it takes much memory
+            self._cpu = cv2.dnn.readNetFromONNX(np.frombuffer((MODELS / self._name).read_bytes(), np.uint8))
+            self._names = self._cpu.getUnconnectedOutLayersNames()
         self._cpu.setInput(blob)
         return self._cpu.forward(self._names)
+
+
+def engine_name() -> str:
+    """How the large model runs, for the options page. Loads it, so not for the window's thread."""
+    return "fast (OpenVINO, INT8)" if _FastModel.get("nudenet_640m.onnx", True) else "standard (OpenCV)"
 
 
 # --- Is the graphics card any good? --------------------------------------------
@@ -127,29 +259,28 @@ def _time(run, blob: np.ndarray):
 
 
 def _test_here() -> GpuTest:
-    try:
-        import onnxruntime as ort
-    except Exception:
-        return GpuTest(False, "The graphics card add-on is not installed.")
-    if GPU_PROVIDER not in ort.get_available_providers():
-        return GpuTest(False, "No usable graphics card was found.")
-    blob = np.random.default_rng(0).uniform(0, 255, (1, 3, 480, 640)).astype(np.float32)
-    cpu_ms, right = _time(Net("centerface.onnx").run, blob)
+    # The large model is the one worth moving, so test with that.
+    name = "nudenet_640m.onnx"
+    blob = np.random.default_rng(0).uniform(0, 1, (1, 3, 640, 640)).astype(np.float32)
+    plain = Net(name)
+    cpu_ms, _ = _time(plain.run, blob)
+    plain._fast = None
+    right = plain.run(blob)  # by the full model, like on the card
     best, wrong, problem = None, False, ""
     for card in range(len(CARDS)):
         try:
-            ms, result = _time(_CardModel("centerface.onnx", card).run, blob)
+            ms, result = _time(_CardModel(name, card).run, blob)
         except Exception as error:
             problem = problem or str(error)
             continue
-        if any(np.abs(a - b).max() > 0.05 for a, b in zip(result, right)):
+        if np.abs(result[0][:, 4:] - right[0][:, 4:]).max() > 0.05:
             wrong = True
         elif best is None or ms < best[0] * 0.8:
             best = ms, card
     if best is None:
         if wrong:
             return GpuTest(False, "The graphics card gave different results, so it is not used.")
-        return GpuTest(False, f"The graphics card could not be used: {problem[:200]}")
+        return GpuTest(False, f"No graphics card could be used. {problem[:200]}")
     speeds = f"{best[0]:.0f} ms per picture, processor {cpu_ms:.0f} ms"
     if best[0] > cpu_ms * 0.85:
         return GpuTest(False, f"The graphics card is not faster on this PC ({speeds}), so it is not used.")
