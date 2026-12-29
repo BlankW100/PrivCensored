@@ -1,0 +1,25 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+
+# Never commit personal photos, videos or exports
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.m4v
+exports/
+!faceveil/emoji/*.png
+
+# Editors
+.vscode/
+.idea/
