@@ -160,6 +160,10 @@ def layer_covers(layer: Layer, face: Face) -> bool:
     return layer.region == face.kind or (layer.region == "body" and face.kind != "male_chest")
 
 
+def wants_faces(layers: list[Layer]) -> bool:
+    return any(layer.region in FACE_REGIONS for layer in layers)
+
+
 def wants_body(layers: list[Layer]) -> bool:
     return any(layer.region in BODY_REGIONS for layer in layers)
 

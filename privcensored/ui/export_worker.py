@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
 from ..body import BodyDetector
 from ..detector import Face, FaceDetector
-from ..effects import Layer, wants_body
+from ..effects import Layer
 from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path
 from ..tracking import Analysis, join, search_video
 from .track_workers import AnalysisWorker
@@ -21,18 +21,19 @@ class Job:
     layers: list[Layer]
     threshold: float
     suffix: str
-    faces: list[Face] | None = None  # photos the user has already checked
-    body_done: bool = False  # photo already searched for 18+ parts
+    missing: tuple[str, ...]  # what still has to be searched: "face", "body"
+    faces: list[Face]  # photos: what was found so far
     analysis: Analysis | None = None  # videos already searched
     earlier: Analysis | None = None  # choices to carry into a new search
-    searcher: AnalysisWorker | None = None  # this video's search, if running
+    searchers: dict[str, AnalysisWorker] = field(default_factory=dict)  # running searches
+    rate: float = 0
 
 
 class ExportWorker(QThread):
     """`target` is a file for one job, a folder for several, or a .zip."""
 
     progress = Signal(int, str)
-    searched = Signal(object, object)  # path, results
+    searched = Signal(object, str, object)  # path, kind, results
     finished_all = Signal(int, list, bool)  # files saved, notes, cancelled
 
     def __init__(self, jobs: list[Job], target: Path, mode: str, quality: int):
@@ -88,38 +89,33 @@ class ExportWorker(QThread):
         if is_image(job.source):
             pixels, alpha = load_image(job.source)
             faces = job.faces
-            if faces is None:
-                faces = FaceDetector(job.threshold).detect_photo(pixels)
-            if wants_body(job.layers) and not job.body_done:
-                faces = faces + BodyDetector(job.threshold).detect_photo(pixels)
+            for kind in job.missing:
+                detector = FaceDetector if kind == "face" else BodyDetector
+                faces = faces + detector(job.threshold).detect_photo(pixels)
             export_photo(target, pixels, alpha, faces, job.layers)
             return any(face.enabled for face in faces)
-        analysis, share = job.analysis, 0.0
-        body = wants_body(job.layers)
-        if analysis is None or (body and not analysis.has_body):
-            share = 0.5
-            analysis = self._search(job, body, lambda p: report(p * share))
+        analysis, share = job.analysis, 0.5 if job.missing else 0.0
+        for number, kind in enumerate(job.missing):
+            step = share / len(job.missing)
+            analysis = self._search(job, kind, analysis, lambda p, n=number: report((n + p) * step))
         _, with_faces = export_video(
-            job.source, target, job.layers, analysis.faces_at, self.quality,
+            job.source, target, job.layers, analysis.faces_at if analysis else lambda _time: [], self.quality,
             lambda p: report(share + p * (1 - share)), self.isInterruptionRequested,
         )
         return with_faces > 0
 
-    def _search(self, job: Job, body: bool, report) -> Analysis:
-        current = job.analysis
-        if job.searcher:  # already under way, so wait for it
-            while not job.searcher.wait(100):
+    def _search(self, job: Job, kind: str, current: Analysis | None, report) -> Analysis:
+        found, searcher = None, job.searchers.get(kind)
+        if searcher:  # already under way, so wait for it
+            while not searcher.wait(100):
                 if self.isInterruptionRequested():
                     raise Cancelled()
-                report(job.searcher.part)
-            if job.searcher.result:
-                current = join(current, job.searcher.result, job.earlier)
-        need_body = body and not (current and current.has_body)
-        if current is None or need_body:
+                report(searcher.part)
+            found = searcher.result
+        if found is None:
             found = search_video(
-                job.source, job.threshold, current is None, need_body, report, self.isInterruptionRequested
+                job.source, kind, job.threshold, job.rate, report, self.isInterruptionRequested
             )
-            self.searched.emit(job.source, found)
-            # The window joins the same results itself, so work on a copy here.
-            current = join(current, tuple(a and replace(a) for a in found), job.earlier)
-        return current
+            self.searched.emit(job.source, kind, found)
+        # The window adds the same results itself, so work on a copy here.
+        return join(current and replace(current), found, kind, job.earlier)

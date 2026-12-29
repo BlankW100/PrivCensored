@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 
 from ..effects import (
     BODY_REGIONS, CHEST_STYLES, EFFECTS, EMOJI_DIR, FONTS, LEVEL_NAMES, RANDOM_EMOJI, REGIONS, Layer, emoji_names, load_picture,
-    privacy_level, wants_body,
+    privacy_level, wants_body, wants_faces,
 )
 from .theme import LEVEL_COLORS
 
@@ -103,7 +103,13 @@ class LayerPanel(QFrame):
             buttons.addWidget(button)
         root.addLayout(buttons)
 
-        self.body_box = QCheckBox("Also cover exposed 18+ body parts")
+        self.aside: dict[int, list[Layer]] = {}  # face layers of files with faces turned off
+        root.addWidget(self._heading("Search for (each one works on its own)"))
+        self.face_box = QCheckBox("Faces")
+        self.face_box.setToolTip("Turn off to skip the search for faces, which saves time")
+        self.face_box.clicked.connect(self._faces_clicked)
+        root.addWidget(self.face_box)
+        self.body_box = QCheckBox("Exposed 18+ body parts")
         self.body_box.setToolTip("Finds visibly nude breasts, genitals and buttocks. Covered ones are ignored")
         self.body_box.clicked.connect(self._body_clicked)
         root.addWidget(self.body_box)
@@ -155,6 +161,7 @@ class LayerPanel(QFrame):
         )
         self.advice.setText("Add a face layer to hide who it is." if body_only else ADVICE[level])
         self.body_box.setChecked(wants_body(self.layers))
+        self.face_box.setChecked(wants_faces(self.layers))
         self.changed.emit()
 
     def _refresh_list(self, row: int) -> None:
@@ -168,6 +175,14 @@ class LayerPanel(QFrame):
         self._notify()
 
     # --- layers ---
+
+    def _faces_clicked(self, on: bool) -> None:
+        if on:
+            self.layers[:0] = self.aside.pop(id(self.layers), None) or [Layer()]
+        else:
+            self.aside[id(self.layers)] = [l for l in self.layers if l.region not in BODY_REGIONS]
+            self.layers[:] = [layer for layer in self.layers if layer.region in BODY_REGIONS]
+        self._refresh_list(0)
 
     def _body_clicked(self, on: bool) -> None:
         if on:

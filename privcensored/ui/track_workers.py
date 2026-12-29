@@ -29,12 +29,12 @@ class AnalysisWorker(_Worker):
     progress = Signal(int)
     ready = Signal(object)
 
-    def __init__(self, path: Path, threshold: float, faces: bool, body: bool):
+    def __init__(self, path: Path, kind: str, threshold: float, rate: float):
         super().__init__()
-        self.path, self.threshold = path, threshold
-        self.faces, self.body = faces, body  # what to look for
+        self.path, self.kind = path, kind  # "face" or "body"
+        self.threshold, self.rate = threshold, rate
         self.part = 0.0
-        self.result = None  # (faces, 18+ parts), see tracking.join
+        self.result: Analysis | None = None
 
     def _report(self, part: float) -> None:
         if int(part * 100) != int(self.part * 100):
@@ -43,7 +43,7 @@ class AnalysisWorker(_Worker):
 
     def work(self) -> None:
         self.result = search_video(
-            self.path, self.threshold, self.faces, self.body, self._report, self.isInterruptionRequested
+            self.path, self.kind, self.threshold, self.rate, self._report, self.isInterruptionRequested
         )
         self.ready.emit(self.result)
 
