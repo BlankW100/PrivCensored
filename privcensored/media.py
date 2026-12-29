@@ -18,7 +18,7 @@ import numpy as np
 from av.video.reformatter import Colorspace
 from PIL import Image, ImageCms, ImageOps
 
-from .detector import Face, FaceDetector, HoldFilter
+from .detector import Face
 from .effects import Layer, apply_layers, is_moving
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp"}
@@ -169,6 +169,7 @@ class VideoReader:
         self.stream.codec_context.thread_type = "AUTO"
         self.start = float((self.stream.start_time or 0) * self.stream.time_base)
         self.duration = self._duration()
+        self.position = 0.0  # time of the last frame from frame_at
 
     def _duration(self) -> float:
         if self.stream.duration:
@@ -185,6 +186,8 @@ class VideoReader:
                 break
         if last is None:
             raise ValueError("No picture could be read from this video.")
+        if last.time is not None:
+            self.position = max(0.0, last.time - self.start)
         return _upright(last)
 
     def play_from(self, seconds: float) -> Iterator[tuple[float, Callable[[], np.ndarray]]]:
@@ -316,14 +319,15 @@ def export_video(
     source: str | Path,
     target: str | Path,
     layers: list[Layer],
-    detector: FaceDetector,
+    faces_at: Callable[[float], list[Face]],
     quality: int = 1080,
     progress: Callable[[float], None] = lambda _: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> tuple[int, int]:
     """Censor every frame and write an MP4, MOV or GIF.
 
-    Returns (frames written, frames that had a face).
+    `faces_at` gives the tracked faces for a moment in the video.
+    Returns (frames written, frames with a covered face).
 
     The result is written under a temporary name and only renamed once it is
     complete. Any error stops the export, so a raw frame is never let through.
@@ -333,15 +337,14 @@ def export_video(
         raise ValueError("The export must not replace the original file.")
     partial = _partial(target)
     try:
-        counts = _encode(source, partial, layers, detector, quality, progress, cancelled)
+        counts = _encode(source, partial, layers, faces_at, quality, progress, cancelled)
         os.replace(partial, target)
         return counts
     finally:
         partial.unlink(missing_ok=True)
 
 
-def _encode(source, partial, layers, detector, quality, progress, cancelled) -> tuple[int, int]:
-    hold = HoldFilter()
+def _encode(source, partial, layers, faces_at, quality, progress, cancelled) -> tuple[int, int]:
     count = with_faces = 0
     gif = partial.suffix.lower() == ".gif"
     options = {} if gif else {"movflags": "+faststart"}
@@ -381,9 +384,9 @@ def _encode(source, partial, layers, detector, quality, progress, cancelled) -> 
                 pixels = _upright(frame)
                 if pixels.shape != full_size:
                     raise ValueError("The picture size changes part-way through this video.")
-                # Search and censor at full size, then shrink the finished frame.
-                faces = hold.update(detector.detect_video(pixels), time)
-                censored = _resize_to(apply_layers(pixels, faces, layers, time, is_video=True), quality)
+                # Censor at full size, then shrink the finished frame.
+                faces = faces_at(time)
+                censored = _resize_to(apply_layers(pixels, faces, layers, time), quality)
                 if gif:
                     sink.write(censored, time)
                     next_gif_time = max(next_gif_time + 1 / GIF_FPS, time)
@@ -394,7 +397,7 @@ def _encode(source, partial, layers, detector, quality, progress, cancelled) -> 
                     last_pts = pts
                     sink.write(censored, pts)
                 count += 1
-                with_faces += bool(faces)
+                with_faces += any(face.enabled for face in faces)
                 if length:
                     progress(min(0.99, time / length))
         sink.close()

@@ -37,6 +37,7 @@ class Face:
     turn: float = 0.0
     box_w: float = 0.0
     box_h: float = 0.0
+    person: int = -1  # number given by tracking
     seen: float = 0.0  # box width in the searched copy, in pixels
 
     def __post_init__(self):
@@ -97,7 +98,7 @@ def drop_unconfirmed(faces: list[Face]) -> list[Face]:
     return [
         f for f in faces
         if f.seen < 110 or f.score > 0.85
-        or any(o.seen < f.seen * 0.7 and same_face(o, f) for o in faces)
+        or any(o.seen < f.seen * 0.7 and o.score > 0.5 and same_face(o, f) for o in faces)
     ]
 
 
@@ -121,7 +122,8 @@ class FaceDetector:
             "onnx", model, np.empty(0, np.uint8), (320, 320), threshold, 0.3, 5000
         )
 
-    def _scan(self, frame: np.ndarray, longest: int, degrees: float = 0, offset=(0, 0)) -> list[Face]:
+    def _scan(self, frame: np.ndarray, longest: int, degrees: float = 0, offset=(0, 0),
+              least: float | None = None) -> list[Face]:
         """One search of the frame, resized to `longest` and turned by `degrees`."""
         height, width = frame.shape[:2]
         scale = min(1.0, longest / max(height, width))
@@ -144,7 +146,9 @@ class FaceDetector:
 
         self._net.setInputSize((out_w, out_h))
         # Turned copies are more likely to show false faces, so ask for more.
-        self._net.setScoreThreshold(min(0.95, self.threshold + (0.1 if degrees else 0)))
+        if least is None:
+            least = min(0.95, self.threshold + (0.1 if degrees else 0))
+        self._net.setScoreThreshold(least)
         rows = self._net.detect(picture)[1]
         faces = []
         back = np.array([[cos, -sin], [sin, cos]])
@@ -192,25 +196,47 @@ class FaceDetector:
                 found += self._refine(frame, face)
         return sorted(merge(found), key=lambda f: f.x)
 
-    def detect_video(self, frame: np.ndarray) -> list[Face]:
-        """Fast search. Each frame also tries one turned copy, taking turns."""
+    def detect_video(self, frame: np.ndarray, least: float | None = None) -> list[Face]:
+        """Fast search. Each frame also tries one turned copy, taking turns.
+
+        `least` also returns weaker matches, for tracking to judge.
+        """
         longest = max(frame.shape[:2])
         sizes = {min(size, longest) for size in self.VIDEO_SIZES}
-        found = [f for size in sizes for f in self._scan(frame, size)]
+        low = None if least is None else min(least, self.threshold)
+        found = [f for size in sizes for f in self._scan(frame, size, least=low)]
         turn = self.VIDEO_TURNS[self._frames % len(self.VIDEO_TURNS)]
         self._frames += 1
         found = drop_unconfirmed(found + self._scan(frame, 640, turn))
-        doubtful = [f for f in merge(found) if f.box_h > 50 and self._doubtful(f)]
+        doubtful = [
+            f for f in merge(found)
+            if f.box_h > 50 and f.score >= self.threshold and self._doubtful(f)
+        ]
         for face in sorted(doubtful, key=lambda f: -f.box_h)[:4]:
             found += self._refine(frame, face)
         return sorted(merge(found), key=lambda f: f.x)
+
+    def look_near(self, frame: np.ndarray, face: Face, angle: float) -> Face | None:
+        """Search closely where a face should be, turned to its last known tilt."""
+        reach = max(face.box_w, face.box_h) * 1.1
+        cx, cy = face.centre
+        x0, y0 = max(0, int(cx - reach)), max(0, int(cy - reach))
+        crop = frame[y0 : max(0, int(cy + reach) + 1), x0 : max(0, int(cx + reach) + 1)]
+        if min(crop.shape[:2]) < 16:
+            return None
+        least = min(0.45, self.threshold)
+        found = [
+            f for f in self._scan(crop, 224, float(np.degrees(angle)), (x0, y0), least)
+            if same_face(f, face)
+        ]
+        return max(found, key=lambda f: f.score, default=None)
 
 
 class HoldFilter:
     """Keep covering a face for a moment after the detector loses it.
 
-    This hides short dropouts. It cannot cover a face before it is first seen;
-    that needs the look-ahead tracking planned for stage 2.
+    Used only for the live preview while a video is still being searched.
+    Exports use the full tracking in tracking.py.
     """
 
     def __init__(self, seconds: float = 0.4):

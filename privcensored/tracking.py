@@ -1,0 +1,441 @@
+"""Follows each person through a video.
+
+The whole video is searched before anything is censored. Knowing the future
+lets a cover start before a face is first detected, fill the gaps where the
+detector lost it, and stay steady. It also gives every person a number, so one
+person can be left visible while the rest stay covered.
+
+Matching follows the ByteTrack idea: confident detections first, then weak ones,
+which may only continue a person who is already being followed.
+"""
+from __future__ import annotations
+
+from bisect import bisect_left
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Callable
+
+import cv2
+import numpy as np
+
+from .detector import Face, FaceDetector, iou, same_face
+from .effects import _difference, face_angle
+from .media import Cancelled, VideoReader
+
+LOW_SCORE = 0.3  # weak detections may continue a track, never start one
+MAX_GAP = 1.0  # seconds a face may be lost before it counts as gone
+LEAD = 0.5  # seconds a cover starts early and stays late
+CUT_LEVEL = 30  # average brightness change that counts as a new scene
+DRAWN_REACH = 10.0  # seconds a hand-drawn box is followed, each way
+FLOW_SIDE = 480
+
+
+@dataclass
+class Person:
+    number: int
+    faces: dict[int, Face]  # frame index -> face
+    thumb: np.ndarray | None = None  # BGR
+    drawn: bool = False
+
+    @property
+    def first(self) -> int:
+        return min(self.faces)
+
+    @property
+    def last(self) -> int:
+        return max(self.faces)
+
+
+@dataclass
+class Analysis:
+    """Every person in a video, and which of them stay visible."""
+
+    times: list[float]
+    people: list[Person]
+    cuts: list[int] = field(default_factory=list)
+    visible: frozenset[int] = frozenset()  # numbers of people left uncovered
+
+    def index_at(self, time: float) -> int:
+        i = bisect_left(self.times, time)
+        if i >= len(self.times):
+            return len(self.times) - 1
+        if i and time - self.times[i - 1] <= self.times[i] - time:
+            return i - 1
+        return i
+
+    def faces_at(self, time: float) -> list[Face]:
+        i = self.index_at(time)
+        visible = self.visible
+        return [
+            replace(p.faces[i], person=p.number, enabled=p.number not in visible)
+            for p in self.people if i in p.faces
+        ]
+
+    def scene(self, index: int) -> tuple[int, int]:
+        """First and last frame of the scene that holds this frame."""
+        start = max((c for c in self.cuts if c <= index), default=0)
+        end = min((c for c in self.cuts if c > index), default=len(self.times)) - 1
+        return start, end
+
+    def add_drawn(self, faces: dict[int, Face], thumb) -> Person:
+        number = max((p.number for p in self.people), default=0) + 1
+        person = Person(number, faces, thumb, drawn=True)
+        self.people = self.people + [person]
+        return person
+
+    def remove(self, number: int) -> None:
+        self.people = [p for p in self.people if p.number != number]
+        self.visible = self.visible - {number}
+
+    def adopt(self, old: "Analysis") -> None:
+        """Carry the user's choices over from an earlier search of this video."""
+        for person in old.people:
+            if person.drawn:
+                self.add_drawn(person.faces, person.thumb)
+            elif person.number in old.visible:
+                # Only when it is clearly the same person all the way through.
+                for new in self.people:
+                    shared = person.faces.keys() & new.faces.keys()
+                    if len(shared) < 0.7 * max(len(person.faces), len(new.faces)):
+                        continue
+                    if all(iou(person.faces[i], new.faces[i]) > 0.3 for i in shared):
+                        self.visible = self.visible | {new.number}
+
+
+# --- Following faces ---------------------------------------------------------
+
+
+def _shifted(face: Face, dx: float, dy: float) -> Face:
+    return replace(face, x=face.x + dx, y=face.y + dy, points=face.points + np.float32([dx, dy]))
+
+
+def _likeness(a: Face, b: Face) -> float:
+    """0 to 1: how likely two boxes are the same face one moment apart."""
+    overlap = iou(a, b)
+    if overlap > 0.1:
+        return overlap
+    small, large = sorted((max(a.box_w, a.box_h), max(b.box_w, b.box_h)))
+    (ax, ay), (bx, by) = a.centre, b.centre
+    distance = np.hypot(ax - bx, ay - by) / small
+    return 0.1 * (1 - distance / 0.7) if distance < 0.7 and large < small * 1.6 else 0.0
+
+
+class _Track:
+    def __init__(self, index: int, time: float, face: Face):
+        self.faces = {index: face}
+        self.last_time = time
+        self.speed = np.zeros(2)  # pixels per second
+        self.thumb, self.thumb_value = None, 0.0
+
+    @property
+    def last_face(self) -> Face:
+        return self.faces[max(self.faces)]
+
+    def expected(self, time: float) -> Face:
+        # Do not trust an old speed for long.
+        ahead = min(time - self.last_time, 0.25)
+        return _shifted(self.last_face, *(self.speed * ahead))
+
+    def add(self, index: int, time: float, face: Face) -> None:
+        step = max(time - self.last_time, 1e-3)
+        moved = (np.array(face.centre) - self.last_face.centre) / step
+        self.speed = 0.6 * self.speed + 0.4 * moved
+        self.faces[index], self.last_time = face, time
+
+
+def _match(tracks: list[_Track], faces: list[Face], time: float, least: float):
+    """Pair tracks with faces, best pairs first."""
+    pairs = sorted(
+        ((_likeness(t.expected(time), f), ti, fi) for ti, t in enumerate(tracks) for fi, f in enumerate(faces)),
+        reverse=True,
+    )
+    used_t, used_f, result = set(), set(), []
+    for value, ti, fi in pairs:
+        if value <= least:
+            break
+        if ti not in used_t and fi not in used_f:
+            used_t.add(ti)
+            used_f.add(fi)
+            result.append((tracks[ti], faces[fi]))
+    return (
+        result,
+        [t for i, t in enumerate(tracks) if i not in used_t],
+        [f for i, f in enumerate(faces) if i not in used_f],
+    )
+
+
+class Tracker:
+    def __init__(self, detector: FaceDetector):
+        self.detector = detector
+        self.active: list[_Track] = []
+        self.done: list[_Track] = []
+        self.times: list[float] = []
+        self.weak: list[list[Face]] = []  # unused weak detections per frame
+        self.cuts: list[int] = []
+        self._small = None
+
+    def add_frame(self, time: float, frame: np.ndarray) -> None:
+        index = len(self.times)
+        self.times.append(time)
+        small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (32, 18), interpolation=cv2.INTER_AREA)
+        if self._small is not None and cv2.absdiff(small, self._small).mean() > CUT_LEVEL:
+            self.cuts.append(index)
+            self.done += self.active
+            self.active = []
+        self._small = small
+
+        found = self.detector.detect_video(frame, LOW_SCORE)
+        strong = [f for f in found if f.score >= self.detector.threshold]
+        weak = [f for f in found if f.score < self.detector.threshold]
+        pairs, lost, new = _match(self.active, strong, time, 0.0)
+        more, lost, weak = _match(lost, weak, time, 0.25)
+        pairs += more
+        for track in sorted(lost, key=lambda t: -t.last_time)[:6]:
+            face = self.detector.look_near(frame, track.expected(time), face_angle(track.last_face))
+            if face and not any(same_face(face, other) for _, other in pairs):
+                pairs.append((track, face))
+                new = [f for f in new if not same_face(f, face)]
+        pairs = self._straighten(frame, pairs)
+        for track, face in pairs:
+            track.add(index, time, face)
+            self._keep_thumb(track, frame, face)
+        for face in new:
+            if not any(same_face(face, other) for _, other in pairs):
+                track = _Track(index, time, face)
+                self._keep_thumb(track, frame, face)
+                self.active.append(track)
+        self.weak.append(weak)
+        gone = [t for t in self.active if time - t.last_time > MAX_GAP]
+        self.done += gone
+        self.active = [t for t in self.active if t not in gone]
+
+    def _straighten(self, frame, pairs):
+        """Look again at tilted faces, turned to the tilt they had a moment ago.
+
+        The plain search still finds these faces, but puts the eyes in the wrong
+        place. Seen upright, the points are right.
+        """
+        result = []
+        biggest = sorted(pairs, key=lambda p: -p[1].box_h)[:8]
+        for track, face in pairs:
+            tilt = face_angle(track.last_face)
+            if abs(np.degrees(tilt)) > 8 and any(face is f for _, f in biggest):
+                better = self.detector.look_near(frame, face, tilt)
+                if better and better.score > face.score - 0.05:
+                    face = better
+            result.append((track, face))
+        return result
+
+    @staticmethod
+    def _keep_thumb(track: _Track, frame: np.ndarray, face: Face) -> None:
+        value = face.score * min(face.box_h, 200)
+        if value <= track.thumb_value * 1.1:
+            return
+        side = max(face.w, face.h) * 0.75
+        cx, cy = face.centre
+        crop = frame[max(0, int(cy - side)) : int(cy + side) + 1, max(0, int(cx - side)) : int(cx + side) + 1]
+        if crop.size:
+            scale = 96 / max(crop.shape[:2])
+            track.thumb = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            track.thumb_value = value
+
+    # --- after the last frame ---
+
+    def finish(self) -> Analysis:
+        tracks = self.done + self.active
+        tracks = [t for t in tracks if self._believable(t)]
+        analysis = Analysis(self.times, [], self.cuts)
+        for track in tracks:
+            self._look_back(track, analysis)
+        tracks.sort(key=lambda t: (min(t.faces), t.last_face.x))
+        for number, track in enumerate(tracks, 1):
+            faces = _complete(track.faces, self.times, *analysis.scene(min(track.faces)))
+            analysis.people.append(Person(number, faces, track.thumb))
+        return analysis
+
+    def _believable(self, track: _Track) -> bool:
+        """Drop likely false matches: one unsure sighting, or almost all weak."""
+        scores = [f.score for f in track.faces.values()]
+        if len(self.times) < 5 or max(scores) >= 0.75:
+            return True
+        strong = sum(s >= self.detector.threshold for s in scores)
+        return len(scores) > 1 and (max(scores) >= 0.65 or strong / len(scores) > 0.15)
+
+    def _look_back(self, track: _Track, analysis: Analysis) -> None:
+        """Extend a track to earlier frames through weak detections."""
+        index = min(track.faces)
+        start, _ = analysis.scene(index)
+        face, missed = track.faces[index], 0
+        while index > start and missed < 4:
+            index -= 1
+            best = max(self.weak[index], key=lambda f: _likeness(face, f), default=None)
+            if best is not None and _likeness(face, best) > 0.25:
+                self.weak[index].remove(best)
+                track.faces[index] = face = best
+                missed = 0
+            else:
+                missed += 1
+
+
+# --- Filling gaps and smoothing ----------------------------------------------
+
+
+def _numbers(face: Face) -> np.ndarray:
+    """A face as numbers that can be averaged: centre, size and points."""
+    rest = _difference(face_angle(face), face.turn)
+    c2, s2 = np.cos(rest) ** 2, np.sin(rest) ** 2
+    w = face.box_w * c2 + face.box_h * s2
+    h = face.box_h * c2 + face.box_w * s2
+    return np.concatenate([face.centre, [w, h], face.points.ravel()]).astype(np.float64)
+
+
+def _from_numbers(values: np.ndarray, turn: float, score: float) -> Face:
+    cx, cy, w, h = values[:4]
+    cos, sin = abs(np.cos(turn)), abs(np.sin(turn))
+    out_w, out_h = w * cos + h * sin, w * sin + h * cos
+    return Face(
+        float(cx - out_w / 2), float(cy - out_h / 2), float(out_w), float(out_h),
+        values[4:14].reshape(5, 2).astype(np.float32), score,
+        turn=float(turn), box_w=float(w), box_h=float(h),
+    )
+
+
+def _complete(seen: dict[int, Face], times: list[float], start: int, end: int) -> dict[int, Face]:
+    """Fill the gaps, smooth the path, and add a margin before and after."""
+    known = sorted(seen)
+    first, last = known[0], known[-1]
+    values = np.array([_numbers(seen[i]) for i in known])
+    turns = np.unwrap([face_angle(seen[i]) for i in known])
+    at = np.array([times[i] for i in known])
+    frames = np.arange(first, last + 1)
+    when = np.array([times[i] for i in frames])
+    path = np.stack([np.interp(when, at, column) for column in values.T], 1)
+    turn = np.interp(when, at, turns)
+
+    if len(frames) >= 3:  # light smoothing against jitter; centred, so no lag
+        kernel = np.array([0.25, 0.5, 0.25])
+        path = np.stack([np.convolve(np.pad(c, 1, "edge"), kernel, "valid") for c in path.T], 1)
+        turn = np.convolve(np.pad(turn, 1, "edge"), kernel, "valid")
+
+    result = {
+        int(i): _from_numbers(path[k], turn[k], seen[i].score if i in seen else 0.0)
+        for k, i in enumerate(frames)
+    }
+
+    def extend(edge: int, inner: int, step: int, limit: int) -> None:
+        face = result[edge]
+        gap = abs(times[edge] - times[inner]) or 1.0
+        speed = (np.array(face.centre) - result[inner].centre) / gap
+        i = edge + step
+        while (i >= limit if step < 0 else i <= limit) and abs(times[i] - times[edge]) <= LEAD:
+            away = abs(times[i] - times[edge])
+            # Drift on for a moment, then stay put, and grow to stay safe.
+            moved = _shifted(face, *(speed * min(away, 0.2)))
+            grow = 1 + 0.4 * away
+            values = _numbers(moved)
+            values[2:4] *= grow
+            result[i] = _from_numbers(values, face.turn, 0.0)
+            i += step
+
+    reach = min(5, last - first)
+    extend(first, first + reach, -1, start)
+    extend(last, last - reach, 1, end)
+    return result
+
+
+# --- Whole videos ------------------------------------------------------------
+
+
+def analyse(
+    path: str | Path,
+    detector: FaceDetector,
+    progress: Callable[[float], None] = lambda _: None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> Analysis:
+    reader = VideoReader(path)
+    try:
+        tracker = Tracker(detector)
+        for time, picture in reader.play_from(0.0):
+            if cancelled():
+                raise Cancelled()
+            tracker.add_frame(time, picture())
+            if reader.duration:
+                progress(min(0.99, time / reader.duration))
+        if not tracker.times:
+            raise ValueError("No picture could be read from this video.")
+        progress(1.0)
+        return tracker.finish()
+    finally:
+        reader.close()
+
+
+def _flow_step(old: np.ndarray, new: np.ndarray, box: np.ndarray) -> np.ndarray | None:
+    """Move a box (centre x, centre y, w, h) along with the picture inside it."""
+    cx, cy, w, h = box
+    spread = np.linspace(-0.4, 0.4, 9)
+    gx, gy = np.meshgrid(cx + spread * w, cy + spread * h)
+    points = np.stack([gx.ravel(), gy.ravel()], 1).astype(np.float32)[:, None]
+    options = {"winSize": (15, 15), "maxLevel": 3}
+    ahead, ok1, _ = cv2.calcOpticalFlowPyrLK(old, new, points, None, **options)
+    back, ok2, _ = cv2.calcOpticalFlowPyrLK(new, old, ahead, None, **options)
+    points, ahead, back = points[:, 0], ahead[:, 0], back[:, 0]
+    error = np.hypot(*(points - back).T)
+    good = (ok1.ravel() == 1) & (ok2.ravel() == 1) & (error < 1.5)
+    if good.sum() < 12:
+        return None
+    a, b = points[good], ahead[good]
+    shift = np.median(b - a, 0)
+    span_a = np.hypot(*(a - np.median(a, 0)).T)
+    span_b = np.hypot(*(b - np.median(b, 0)).T)
+    near = span_a > 1
+    scale = float(np.clip(np.median(span_b[near] / span_a[near]), 0.95, 1.05)) if near.any() else 1.0
+    result = np.array([cx + shift[0], cy + shift[1], w * scale, h * scale])
+    height, width = new.shape
+    inside = 0 <= result[0] < width and 0 <= result[1] < height
+    return result if inside and min(result[2:]) > 4 else None
+
+
+def follow_box(path: str | Path, analysis: Analysis, time: float, box, cancelled=lambda: False):
+    """Follow a hand-drawn box both ways from `time`. Returns (faces, thumbnail)."""
+    x, y, w, h = box
+    middle = analysis.index_at(time)
+    first, last = analysis.scene(middle)
+    times = analysis.times
+    first = next(i for i in range(first, middle + 1) if times[i] >= times[middle] - DRAWN_REACH)
+    grays: dict[int, np.ndarray] = {}
+    scale, thumb = 1.0, None
+    reader = VideoReader(path)
+    try:
+        for when, picture in reader.play_from(times[first]):
+            if cancelled():
+                raise Cancelled()
+            i = analysis.index_at(when)
+            if i > last or when > times[middle] + DRAWN_REACH:
+                break
+            pixels = picture()
+            scale = min(1.0, FLOW_SIDE / max(pixels.shape[:2]))
+            small = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            grays[i] = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            if i == middle:
+                crop = pixels[max(0, int(y)) : int(y + h) + 1, max(0, int(x)) : int(x + w) + 1]
+                k = 96 / max(crop.shape[:2])
+                thumb = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    finally:
+        reader.close()
+
+    start = np.array([x + w / 2, y + h / 2, w, h]) * scale
+    boxes = {middle: start}
+    for step in (1, -1):
+        current, i = start, middle
+        while i + step in grays and i in grays:
+            current = _flow_step(grays[i], grays[i + step], current)
+            if current is None:
+                break
+            i += step
+            boxes[i] = current
+    seen = {}
+    for i, value in boxes.items():
+        cx, cy, bw, bh = value / scale
+        seen[i] = Face.from_box(cx - bw / 2, cy - bh / 2, bw, bh)
+    faces = _complete(seen, times, *analysis.scene(middle))
+    return {i: replace(face, manual=True) for i, face in faces.items()}, thumb
