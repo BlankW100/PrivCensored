@@ -55,6 +55,8 @@ saved as presets.
   it, or the round handle to turn it. "Reset box" puts it back.
 - **In videos** the change follows the person through the whole video. Change it again at
   another moment and the cover glides from one position to the other.
+- To report a wrong cover without showing the picture, right-click its card and choose
+  "Copy details for a bug report". It copies only numbers.
 - **Undo** (Ctrl+Z) takes back moving, covering, uncovering, drawing and removing.
 - "Draw missed box" adds something that was not found. In videos the box is followed for up
   to 10 seconds each way, until it loses the picture or the scene changes.
