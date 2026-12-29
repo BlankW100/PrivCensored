@@ -26,6 +26,7 @@ python3 -m venv .venv
 - Finds faces that are masked, tilted, sideways or upside down, using two models together.
 - Can also find and cover **exposed 18+ body parts** (breasts, genitals, buttocks). Off by
   default; covered body parts are ignored.
+  Chests can get one box over both breasts, a box on each, or small nipple covers.
 - Follows each person through a video, and lets you leave chosen people visible.
 - Gives every file its own look. One button copies a look to all files.
 - Searches several videos at once in the background, while you work on other files.
@@ -87,6 +88,9 @@ The label rates the current look, not whether every face was found.
 - A person who leaves and comes back, or appears after a cut, counts as someone new.
 - The 18+ search uses a small model. It misses some parts and has false matches, so never
   rely on it alone. It says nothing about the age or consent of the people in a picture.
+- A bare chest counts as male, and is left alone, only when a clearly male face is near it.
+  Otherwise it is covered, and can be uncovered by hand.
+- "Nipples only" is an estimate from the breast's position. Check it closely.
 - Upside-down faces are found in photos but mostly missed in videos.
 - Faces in profile, looking down or partly hidden are often missed.
 - Mouth bars are sized for a closed or slightly open mouth. Raise the height for
