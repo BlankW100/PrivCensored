@@ -18,7 +18,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from .body import BodyDetector
+from .body import CHESTS, BodyDetector, same_sort
 from .detector import Face, FaceDetector, Nudge, iou, same_face
 from .effects import _difference, face_angle
 from .media import Cancelled, VideoReader
@@ -168,7 +168,7 @@ def _shifted(face: Face, dx: float, dy: float) -> Face:
 
 def _likeness(a: Face, b: Face) -> float:
     """0 to 1: how likely two boxes are the same face one moment apart."""
-    if a.kind != b.kind:
+    if not same_sort(a.kind, b.kind):
         return 0.0
     overlap = iou(a, b)
     if overlap > 0.1:
@@ -313,6 +313,13 @@ class Tracker:
     def finish(self) -> Analysis:
         tracks = self.done + self.active
         tracks = [t for t in tracks if self._believable(t)]
+        for track in tracks:
+            # The label can flip between frames. Keep one, and if in doubt the
+            # one that gets covered.
+            kinds = [face.kind for face in track.faces.values()]
+            if kinds[0] in CHESTS:
+                kind = "breasts" if kinds.count("breasts") >= 0.2 * len(kinds) else "male_chest"
+                track.faces = {i: replace(face, kind=kind) for i, face in track.faces.items()}
         analysis = Analysis(self.times, [], self.cuts)
         for track in tracks:
             self._look_back(track, analysis)
@@ -341,7 +348,7 @@ class Tracker:
             best = max(self.weak[index], key=lambda f: _likeness(face, f), default=None)
             if best is not None and _likeness(face, best) > 0.25:
                 self.weak[index].remove(best)
-                track.faces[index] = face = best
+                track.faces[index] = face = replace(best, kind=face.kind)
                 missed = 0
             else:
                 missed += 1

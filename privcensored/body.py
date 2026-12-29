@@ -17,7 +17,13 @@ MODEL_PATH = Path(__file__).parent / "models" / "nudenet_320n.onnx"
 PARTS = {"breasts": "Breasts", "genitals": "Genitals", "buttocks": "Buttocks", "male_chest": "Male chest"}
 # Column in the model's output -> our name.
 _CLASSES = {2: "buttocks", 3: "breasts", 4: "genitals", 5: "male_chest", 6: "buttocks", 14: "genitals"}
-SIZE = 320
+_BREAST, _MALE_CHEST, _FACE_FEMALE, _FACE_MALE = 3, 5, 1, 12
+CHESTS = ("breasts", "male_chest")
+
+
+def same_sort(a: str, b: str) -> bool:
+    """The model often mixes up its two chest labels, so they count as one."""
+    return a == b or (a in CHESTS and b in CHESTS)
 
 
 def merge_parts(parts: list[Face]) -> list[Face]:
@@ -28,11 +34,37 @@ def merge_parts(parts: list[Face]) -> list[Face]:
             ix = min(part.x + part.w, other.x + other.w) - max(part.x, other.x)
             iy = min(part.y + part.h, other.y + other.h) - max(part.y, other.y)
             smaller = min(part.w * part.h, other.w * other.h)
-            if part.kind == other.kind and ix > 0 and iy > 0 and ix * iy > 0.5 * smaller:
+            if same_sort(part.kind, other.kind) and ix > 0 and iy > 0 and ix * iy > 0.45 * smaller:
+                if part.kind == "breasts":
+                    other.kind = "breasts"  # when in doubt, the one that gets covered
                 break
         else:
             kept.append(part)
     return kept
+
+
+def pair_chests(parts: list[Face]) -> list[tuple[Face, Face | None]]:
+    """Match the two sides of each chest. The left one comes first."""
+    chests = [p for p in parts if p.kind in CHESTS]
+    options = []
+    for i, a in enumerate(chests):
+        for j in range(i + 1, len(chests)):
+            b = chests[j]
+            small, large = sorted((max(a.box_w, a.box_h), max(b.box_w, b.box_h)))
+            gap = np.hypot(a.centre[0] - b.centre[0], a.centre[1] - b.centre[1])
+            if large < small * 2 and 0.35 * large < gap < 2.2 * large:
+                options.append((gap / large + large / small, i, j))
+    mate: dict[int, int] = {}
+    for _, i, j in sorted(options):
+        if i not in mate and j not in mate:
+            mate[i], mate[j] = j, i
+    pairs = []
+    for i, part in enumerate(chests):
+        if i not in mate:
+            pairs.append((part, None))
+        elif i < mate[i]:
+            pairs.append(tuple(sorted((part, chests[mate[i]]), key=lambda p: p.centre[0])))
+    return pairs
 
 
 class BodyDetector:
@@ -41,66 +73,138 @@ class BodyDetector:
     def __init__(self, face_threshold: float = 0.6):
         # Shares the sensitivity slider. A miss is worse than a false match here,
         # and this model gives lower scores than the face model.
-        self.threshold = float(np.clip(face_threshold * 0.5, 0.15, 0.6))
+        self.threshold = float(np.clip(face_threshold * 0.45, 0.12, 0.6))
         self._frames = 0
         model = np.frombuffer(MODEL_PATH.read_bytes(), np.uint8)
         self._net = cv2.dnn.readNetFromONNX(model)
 
-    def _scan(self, frame: np.ndarray, box, least: float) -> list[Face]:
-        """Search one square crop, given as (x, y, side) in the frame."""
+    def _scan(self, frame: np.ndarray, box, least: float, size: int = 320, mirror: bool = False):
+        """Search one square crop, given as (x, y, side) in the frame.
+
+        Returns the parts, and the faces as (x, y, female score, male score).
+        """
         x0, y0, side = box
         height, width = frame.shape[:2]
         ax, ay, bx, by = max(0, x0), max(0, y0), min(width, x0 + side), min(height, y0 + side)
         if bx - ax < 16 or by - ay < 16:
-            return []
-        square = np.zeros((SIZE, SIZE, 3), np.uint8)
-        k = SIZE / side
+            return [], []
+        square = np.zeros((size, size, 3), np.uint8)
+        k = size / side
         left, top = round((ax - x0) * k), round((ay - y0) * k)
-        w, h = min(SIZE - left, max(1, round((bx - ax) * k))), min(SIZE - top, max(1, round((by - ay) * k)))
+        w, h = min(size - left, max(1, round((bx - ax) * k))), min(size - top, max(1, round((by - ay) * k)))
         how = cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR
         square[top : top + h, left : left + w] = cv2.resize(frame[ay:by, ax:bx], (w, h), interpolation=how)
+        if mirror:
+            square = np.ascontiguousarray(square[:, ::-1])
         self._net.setInput(cv2.dnn.blobFromImage(square, 1 / 255, swapRB=True))
         rows = self._net.forward()[0].T
-        scores = rows[:, 4:][:, list(_CLASSES)]
-        best = scores.argmax(1)
-        score = scores.max(1)
+        centres = rows[:, :4].copy()
+        if mirror:
+            centres[:, 0] = size - centres[:, 0]
+        centres /= k
+        scores = rows[:, 4:]
+        wanted = scores[:, list(_CLASSES)]
+        best, score = wanted.argmax(1), wanted.max(1)
         names = list(_CLASSES.values())
         parts = []
         for i in np.flatnonzero(score >= least):
-            cx, cy, pw, ph = (float(v) / k for v in rows[i, :4])
+            cx, cy, pw, ph = map(float, centres[i])
             part = Face.from_box(cx - pw / 2 + x0, cy - ph / 2 + y0, pw, ph)
             part.manual, part.score, part.kind = False, float(score[i]), names[best[i]]
+            if part.kind == "male_chest" and scores[i, _BREAST] > 0.12:
+                part.kind = "breasts"
             parts.append(part)
-        return merge_parts(parts)
+        female, male = scores[:, _FACE_FEMALE], scores[:, _FACE_MALE]
+        faces = [
+            (float(centres[i, 0] + x0), float(centres[i, 1] + y0), float(female[i]), float(male[i]))
+            for i in np.flatnonzero(np.maximum(female, male) > 0.2)
+        ]
+        return merge_parts(parts), faces
+
+    @staticmethod
+    def _settle(parts: list[Face], faces) -> list[Face]:
+        """Decide which bare chests count as male: only with a clearly male face.
+
+        Breasts are often labelled "male chest". Leaving them uncovered would be
+        worse than covering a man's chest, which can be uncovered by hand.
+        """
+        for part in parts:
+            if part.kind != "male_chest":
+                continue
+            (cx, cy), reach = part.centre, max(part.w, part.h) * 5
+            near = [(np.hypot(x - cx, y - cy), f, m) for x, y, f, m in faces]
+            near = [item for item in near if item[0] < reach]
+            if not near:
+                part.kind = "breasts"
+                continue
+            nearest = min(near)[0]
+            mine = [item for item in near if item[0] < nearest * 1.3]
+            female, male = max(i[1] for i in mine), max(i[2] for i in mine)
+            if male < 0.45 or male < 2 * female:
+                part.kind = "breasts"
+        return parts
+
+    def _find_partners(self, frame: np.ndarray, parts: list[Face]) -> list[Face]:
+        """One side of a chest found: look much harder for the other."""
+        extra = []
+        lonely = [a for a, b in pair_chests(parts) if b is None]
+        for part in sorted(lonely, key=lambda p: -p.score)[:3]:
+            (cx, cy), size = part.centre, max(part.w, part.h)
+            side = round(max(size * 5, 48))
+            box = (round(cx - side / 2), round(cy - side / 2), side)
+            found = [f for mirror in (False, True) for f in self._scan(frame, box, 0.1, 320, mirror)[0]]
+            for other in sorted(found, key=lambda f: -f.score):
+                gap = np.hypot(other.centre[0] - cx, other.centre[1] - cy)
+                small, large = sorted((size, max(other.w, other.h)))
+                if other.kind in CHESTS and large < 2 * small and 0.45 * size < gap < 1.9 * size:
+                    other.kind = part.kind
+                    extra.append(other)
+                    break
+        return merge_parts(parts + extra)
 
     @staticmethod
     def _tiles(frame: np.ndarray) -> list[tuple[int, int, int]]:
-        """Overlapping close-ups, because the model sees only 320 pixels."""
+        """Overlapping close-ups, because the model sees only small pictures."""
         height, width = frame.shape[:2]
         side = round(max(height, width) * 0.6)
         spots = lambda size: [0] if size <= side else [0, (size - side) // 2, size - side]
         return [(x, y, side) for y in spots(height) for x in spots(width)]
 
+    def _search(self, frame: np.ndarray, scans, least: float) -> list[Face]:
+        parts, faces = [], []
+        for box, size, mirror in scans:
+            more, seen = self._scan(frame, box, least, size, mirror)
+            parts += more
+            faces += seen
+        parts = self._find_partners(frame, merge_parts(parts))
+        return sorted(self._settle(parts, faces), key=lambda p: p.x)
+
     def detect_photo(self, frame: np.ndarray) -> list[Face]:
         whole = (0, 0, max(frame.shape[:2]))
-        found = [p for box in [whole, *self._tiles(frame)] for p in self._scan(frame, box, self.threshold)]
-        return sorted(merge_parts(found), key=lambda p: p.x)
+        scans = [(whole, 320, False), (whole, 480, True), (whole, 640, False), (whole, 640, True)]
+        scans += [(tile, 320, False) for tile in self._tiles(frame)]
+        return self._search(frame, scans, self.threshold)
 
     def detect_video(self, frame: np.ndarray, least: float | None = None) -> list[Face]:
         """The whole frame, plus one close-up per frame, taking turns."""
         least = self.threshold if least is None else min(self.threshold, 0.15)
         tiles = self._tiles(frame)
-        tile = tiles[self._frames % len(tiles)]
         self._frames += 1
-        found = self._scan(frame, (0, 0, max(frame.shape[:2])), least) + self._scan(frame, tile, least)
-        return sorted(merge_parts(found), key=lambda p: p.x)
+        scans = [
+            ((0, 0, max(frame.shape[:2])), 480, self._frames % 2 == 0),
+            (tiles[self._frames % len(tiles)], 320, False),
+        ]
+        return self._search(frame, scans, least)
 
     def look_near(self, frame: np.ndarray, part: Face, _angle: float) -> Face | None:
         side = round(max(part.box_w, part.box_h, 40) * 4)
         cx, cy = part.centre
-        found = self._scan(frame, (round(cx - side / 2), round(cy - side / 2), side), self.threshold * 0.6)
+        box = (round(cx - side / 2), round(cy - side / 2), side)
         near = [
-            p for p in found if p.kind == part.kind
+            p for p in self._scan(frame, box, self.threshold * 0.5)[0] if same_sort(p.kind, part.kind)
             and np.hypot(p.centre[0] - cx, p.centre[1] - cy) < max(part.box_w, part.box_h) * 0.7
         ]
-        return max(near, key=lambda p: p.score, default=None)
+        best = max(near, key=lambda p: p.score, default=None)
+        if best:
+            best.kind = part.kind
+        return best
