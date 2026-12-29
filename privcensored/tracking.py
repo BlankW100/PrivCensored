@@ -21,7 +21,7 @@ import numpy as np
 
 from .body import CHESTS, BodyDetector, same_sort
 from .detector import Face, FaceDetector, Nudge, iou, same_face
-from .effects import _difference, face_angle
+from .effects import _difference, face_angle, points_reliable
 from .media import Cancelled, VideoReader
 
 LOW_SCORE = 0.3  # weak detections may continue a track, never start one
@@ -204,6 +204,53 @@ def make_thumb(frame: np.ndarray, face: Face) -> np.ndarray | None:
     return cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
 
 
+def _size(face: Face) -> float:
+    return float(np.sqrt(face.box_w * face.box_h))
+
+
+def _steady(faces: dict[int, Face]) -> dict[int, Face]:
+    """Drop sightings that are suddenly far too big or small.
+
+    Nobody doubles in size from one moment to the next, but one bad match can
+    otherwise blow a cover up to fill the screen.
+    """
+    order = sorted(faces)
+    sizes = np.array([_size(faces[i]) for i in order])
+    if len(order) < 3:
+        # Too few to tell which is wrong. Keep the one the detector trusts most.
+        if len(order) == 2 and max(sizes) > 1.6 * min(sizes):
+            best = max(order, key=lambda i: faces[i].score)
+            return {best: faces[best]}
+        return faces
+    kept = {}
+    for k, i in enumerate(order):
+        around = np.median(sizes[max(0, k - 5) : k + 6])
+        if around / 1.6 < sizes[k] < around * 1.6:
+            kept[i] = faces[i]
+    return kept or faces
+
+
+def _borrow_points(faces: dict[int, Face]) -> dict[int, Face]:
+    """Give frames with unclear eyes the layout from the nearest clear frame.
+
+    Without this, an eye bar would jump to a whole-face cover for those frames.
+    """
+    clear = [i for i, face in faces.items() if face.kind == "face" and points_reliable(face)]
+    if len(clear) < max(1, 0.1 * len(faces)):
+        return faces
+    clear.sort()
+    result = {}
+    for i, face in faces.items():
+        if face.kind == "face" and not points_reliable(face):
+            at = bisect_left(clear, i)
+            near = min(clear[max(0, at - 1) : at + 1], key=lambda c: abs(c - i))
+            model = faces[near].scaled(_size(face) / _size(faces[near]))
+            dx, dy = np.array(face.centre) - model.centre
+            face = replace(_shifted(model, dx, dy), score=face.score)
+        result[i] = face
+    return result
+
+
 class _Track:
     def __init__(self, index: int, time: float, face: Face):
         self.faces = {index: face}
@@ -211,6 +258,7 @@ class _Track:
         self.speed = np.zeros(2)  # pixels per second
         self.thumb, self.thumb_value = None, 0.0
         self.followed: dict[int, Face] = {}  # places taken from the picture's movement
+        self.size = _size(face)  # at the last real sighting
         self.checked = self.confirmed = 0  # how often a second opinion was asked and given
 
     @property
@@ -228,7 +276,7 @@ class _Track:
         step = max(time - self.last_time, 1e-3)
         moved = (np.array(face.centre) - self.last_face.centre) / step
         self.speed = 0.6 * self.speed + 0.4 * moved
-        self.faces[index], self.last_time = face, time
+        self.faces[index], self.last_time, self.size = face, time, _size(face)
 
 
 def _match(tracks: list[_Track], faces: list[Face], time: float, least: float):
@@ -264,6 +312,7 @@ class Tracker:
         self._small = None
         self._grays: deque[tuple[int, float, np.ndarray]] = deque()  # the last few seconds
         self._scale = 1.0
+        self._short = 1  # short side of the picture
 
     def add_frame(self, time: float, frame: np.ndarray) -> None:
         index = len(self.times)
@@ -275,6 +324,7 @@ class Tracker:
             self.active = []
             self._grays.clear()
         self._small = small
+        self._short = min(frame.shape[:2])
         self._scale = min(1.0, FLOW_SIDE / max(frame.shape[:2]))
         gray = cv2.resize(frame, None, fx=self._scale, fy=self._scale, interpolation=cv2.INTER_AREA)
         self._grays.append((index, time, cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)))
@@ -326,14 +376,15 @@ class Tracker:
             track.checked += 1
             track.confirmed += self.detector.confirm(frame, face)
 
-    def _moved(self, face: Face, old: np.ndarray, new: np.ndarray) -> Face | None:
+    def _moved(self, face: Face, size: float, old: np.ndarray, new: np.ndarray) -> Face | None:
         """The same face one frame on, judged by how the picture moved."""
         k = self._scale
         cx, cy = face.centre
         box = _flow_step(old, new, np.array([cx * k, cy * k, face.w * k, face.h * k]))
         if box is None:
             return None
-        grow = box[2] / (face.w * k)
+        # Small errors add up over many frames, so the size may only drift a little.
+        grow = float(np.clip(box[2] / (face.w * k), size / 1.25 / _size(face), size * 1.25 / _size(face)))
         result = face.scaled(grow)
         rx, ry = result.centre
         return replace(_shifted(result, box[0] / k - rx, box[1] / k - ry), score=0.0)
@@ -343,7 +394,7 @@ class Tracker:
         start = track.followed.get(index - 1) or track.faces.get(index - 1)
         if start is None or len(self._grays) < 2 or self._grays[-2][0] != index - 1:
             return
-        face = self._moved(start, self._grays[-2][2], self._grays[-1][2])
+        face = self._moved(start, track.size, self._grays[-2][2], self._grays[-1][2])
         if face:
             track.followed[index] = face
 
@@ -351,7 +402,7 @@ class Tracker:
         """A new face was probably there a moment before it was detected."""
         face = track.faces[index]
         for (i, _, old), (_, _, new) in zip(reversed(list(self._grays)[:-1]), reversed(self._grays)):
-            face = self._moved(face, new, old)
+            face = self._moved(face, track.size, new, old)
             if face is None:
                 break
             track.followed[i] = face
@@ -386,6 +437,7 @@ class Tracker:
     def finish(self) -> Analysis:
         tracks = self.done + self.active
         tracks = [t for t in tracks if self._believable(t)]
+        tracks = [t for t in tracks if not self._ghost(t, tracks)]
         for track in tracks:
             # The label can flip between frames. Keep one, and if in doubt the
             # one that gets covered.
@@ -397,9 +449,12 @@ class Tracker:
         analysis = Analysis(self.times, [], self.cuts)
         for track in tracks:
             self._look_back(track, analysis)
+            track.faces = _borrow_points(_steady(track.faces))
+            track.followed = _borrow_points(track.followed)
         tracks.sort(key=lambda t: (min(t.faces), t.last_face.x))
         for number, track in enumerate(tracks, 1):
-            seen = {**track.followed, **track.faces}
+            # What was followed counts only where nothing was detected.
+            seen = _borrow_points({**track.followed, **track.faces})
             faces = _complete(seen, self.times, *analysis.scene(min(track.faces)))
             analysis.people.append(Person(number, faces, track.thumb))
         return analysis
@@ -408,12 +463,32 @@ class Tracker:
         """Drop likely false matches: one unsure sighting, or almost all weak."""
         if track.checked and track.confirmed < 0.3 * track.checked:
             return False
+        large = np.median([_size(f) for f in track.faces.values()]) > 0.9 * self._short
+        if large and track.checked and track.confirmed < 0.7 * track.checked:
+            return False  # filling the whole picture takes better proof
         scores = [f.score for f in track.faces.values()]
         sure = self.detector.sure
         if len(self.times) < 5 or max(scores) >= sure:
             return True
         strong = sum(s >= self.detector.threshold for s in scores)
         return len(scores) > 1 and (max(scores) >= sure - 0.1 or strong / len(scores) > 0.15)
+
+    @staticmethod
+    def _ghost(track: _Track, tracks: list[_Track]) -> bool:
+        """A few oversized sightings around someone who is followed anyway."""
+        if len(track.faces) > 5:
+            return False
+        for other in tracks:
+            if other is track or len(other.faces) < 3 * len(track.faces):
+                continue
+            around = 0
+            for i, face in track.faces.items():
+                near = other.faces.get(i) or other.faces.get(i - 1) or other.faces.get(i + 1)
+                if near and _size(face) > 1.6 * _size(near) and face.contains(*near.centre):
+                    around += 1
+            if around > len(track.faces) / 2:
+                return True
+        return False
 
     def _look_back(self, track: _Track, analysis: Analysis) -> None:
         """Extend a track to earlier frames through weak detections."""
