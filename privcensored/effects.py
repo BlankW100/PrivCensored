@@ -15,9 +15,13 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from .detector import Face
+from .body import PARTS
+from .detector import Face, Nudge
 
-REGIONS = {"face": "Full face", "eyes": "Eyes", "mouth": "Mouth"}
+FACE_REGIONS = {"face": "Full face", "eyes": "Eyes", "mouth": "Mouth"}
+# Exposed 18+ parts only. "body" means all of them except a bare male chest.
+BODY_REGIONS = {"body": "18+ body parts", **PARTS}
+REGIONS = {**FACE_REGIONS, **BODY_REGIONS}
 EFFECTS = {
     "mosaic": "Mosaic",
     "cover": "Bar / solid cover",
@@ -111,6 +115,8 @@ class Area:
     w: float
     h: float
     angle: float  # radians
+    tilt: float = 0.0  # tilt of the head itself, the direction nudges move in
+    unit: float = 1.0  # face width, the unit nudges are counted in
 
 
 # --- Geometry ---------------------------------------------------------------
@@ -118,6 +124,8 @@ class Area:
 
 def points_reliable(face: Face) -> bool:
     """Can the eye and mouth points be trusted for placing a small bar?"""
+    if face.unsure:
+        return False
     # Compare in the direction the face was found in.
     cos, sin = np.cos(face.turn), np.sin(face.turn)
     pts = (face.points - face.centre) @ np.array([[cos, -sin], [sin, cos]])
@@ -138,6 +146,17 @@ def face_angle(face: Face) -> float:
     return _line_angle(face.points[0], face.points[1]) if points_reliable(face) else face.turn
 
 
+def layer_covers(layer: Layer, face: Face) -> bool:
+    """Does this layer apply to this face or body part?"""
+    if face.kind == "face":
+        return layer.region in FACE_REGIONS
+    return layer.region == face.kind or (layer.region == "body" and face.kind != "male_chest")
+
+
+def wants_body(layers: list[Layer]) -> bool:
+    return any(layer.region in BODY_REGIONS for layer in layers)
+
+
 def region_areas(face: Face, layer: Layer) -> list[Area]:
     angle = face_angle(face)
     # The box is aligned with `turn`. Work out its size along the head's tilt.
@@ -148,7 +167,10 @@ def region_areas(face: Face, layer: Layer) -> list[Area]:
     pts = face.points
     region = layer.region if points_reliable(face) else "face"  # fail safe
 
-    if region == "face":
+    if face.kind != "face":
+        # Generous, because these boxes are less exact than faces.
+        spots = [(face.centre, fw * 1.4, fh * 1.4)]
+    elif region == "face":
         # 30-35% bigger than the detected box, to take in chin and hairline.
         spots = [(face.centre, fw * 1.30, fh * 1.35)]
     else:
@@ -173,13 +195,18 @@ def region_areas(face: Face, layer: Layer) -> list[Area]:
     cos, sin = np.cos(angle), np.sin(angle)
     ox, oy = layer.offset_x / 100 * fw, layer.offset_y / 100 * fw
     turn = angle + np.radians(layer.rotate)
+    nudge = face.adjust.get(layer.region, Nudge())
+    ox, oy = ox + nudge.dx * fw, oy + nudge.dy * fw
+    turn += nudge.turn
     return [
         Area(
             float(cx + ox * cos - oy * sin),
             float(cy + ox * sin + oy * cos),
-            max(2.0, float(w) * layer.width / 100),
-            max(2.0, float(h) * layer.height / 100),
+            max(2.0, float(w) * layer.width / 100 * nudge.sx),
+            max(2.0, float(h) * layer.height / 100 * nudge.sy),
             float(turn),
+            float(angle),
+            float(fw),
         )
         for (cx, cy), w, h in spots
     ]
@@ -417,8 +444,8 @@ def _blur(src: np.ndarray, layer: Layer, face_w: float):
 def _fit_picture(area: Area, picture: np.ndarray, region: str) -> Area:
     """Keep the picture's proportions while covering the area."""
     ph, pw = picture.shape[:2]
-    scale = max(area.w / pw, area.h / ph) if region == "face" else area.w / pw
-    return Area(area.cx, area.cy, pw * scale, ph * scale, area.angle)
+    scale = area.w / pw if region in ("eyes", "mouth") else max(area.w / pw, area.h / ph)
+    return Area(area.cx, area.cy, pw * scale, ph * scale, area.angle, area.tilt, area.unit)
 
 
 # --- Compositing ------------------------------------------------------------
@@ -489,7 +516,7 @@ def apply_layers(
     out = frame.copy()
     for layer in layers:
         for index, face in enumerate(faces):
-            if face.enabled:
+            if face.enabled and layer_covers(layer, face):
                 who = face.person if face.person >= 0 else index
                 for area in region_areas(face, layer):
                     _draw(out, area, layer, min(face.box_w, face.box_h), who, time)
@@ -537,6 +564,8 @@ def _picture_covers(layer: Layer) -> bool:
 
 
 def layer_privacy(layer: Layer) -> int:
+    if layer.region in BODY_REGIONS:
+        return NONE  # the label is about recognising the person
     if layer.region != "face" or layer.opacity < 100:
         return WEAK
     if layer.effect in ("emoji", "image"):
