@@ -23,7 +23,7 @@ EFFECTS = {
     "cover": "Bar / solid cover",
     "glitch": "Glitch",
     "emoji": "Emoji",
-    "image": "Own image",
+    "image": "Own image (upload)",
     "blur": "Blur",
 }
 EMOJI_DIR = Path(__file__).parent / "emoji"
@@ -69,6 +69,7 @@ class Layer:
     slice_size: int = 20
     color_split: int = 40
     speed: int = 12  # changes per second
+    moving: int = 1  # 0 = frozen
     # Emoji / image
     emoji: str = "1f600"
     image_path: str = ""
@@ -108,46 +109,59 @@ class Area:
 
 def points_reliable(face: Face) -> bool:
     """Can the eye and mouth points be trusted for placing a small bar?"""
-    margin_x, margin_y = face.w * 0.2, face.h * 0.2
-    pts = face.points
-    inside = (
-        (pts[:, 0] > face.x - margin_x)
-        & (pts[:, 0] < face.x + face.w + margin_x)
-        & (pts[:, 1] > face.y - margin_y)
-        & (pts[:, 1] < face.y + face.h + margin_y)
-    ).all()
-    eye_gap = np.hypot(*(pts[1] - pts[0]))
-    return bool(inside and eye_gap > 0.15 * min(face.w, face.h))
+    # Compare in the direction the face was found in.
+    cos, sin = np.cos(face.turn), np.sin(face.turn)
+    pts = (face.points - face.centre) @ np.array([[cos, -sin], [sin, cos]])
+    inside = (np.abs(pts) < [face.box_w * 0.7, face.box_h * 0.7]).all()
+    eye_gap = np.hypot(*(face.points[1] - face.points[0]))
+    return bool(inside and eye_gap > 0.15 * min(face.box_w, face.box_h))
+
+
+def _line_angle(a, b) -> float:
+    return float(np.arctan2(b[1] - a[1], b[0] - a[0]))
+
+
+def _difference(a: float, b: float) -> float:
+    return float((a - b + np.pi) % (2 * np.pi) - np.pi)
 
 
 def face_angle(face: Face) -> float:
-    if not points_reliable(face):
-        return 0.0
-    dx, dy = face.points[1] - face.points[0]
-    return float(np.arctan2(dy, dx))
+    return _line_angle(face.points[0], face.points[1]) if points_reliable(face) else face.turn
 
 
 def region_areas(face: Face, layer: Layer) -> list[Area]:
     angle = face_angle(face)
-    # The detected box is upright. Work out the size along the tilted head.
-    c2, s2 = np.cos(angle) ** 2, np.sin(angle) ** 2
-    fw, fh = face.w * c2 + face.h * s2, face.h * c2 + face.w * s2
+    # The box is aligned with `turn`. Work out its size along the head's tilt.
+    rest = _difference(angle, face.turn)
+    c2, s2 = np.cos(rest) ** 2, np.sin(rest) ** 2
+    fw = face.box_w * c2 + face.box_h * s2
+    fh = face.box_h * c2 + face.box_w * s2
     pts = face.points
     region = layer.region if points_reliable(face) else "face"  # fail safe
 
     if region == "face":
         # 30-35% bigger than the detected box, to take in chin and hairline.
-        spots = [((face.x + face.w / 2, face.y + face.h / 2), fw * 1.30, fh * 1.35)]
-    elif region == "eyes":
-        gap = float(np.hypot(*(pts[1] - pts[0])))
-        if layer.effect == "emoji":
-            side = max(gap * 0.95, fw * 0.35)
-            spots = [(tuple(pts[0]), side, side), (tuple(pts[1]), side, side)]
-        else:
-            spots = [(tuple((pts[0] + pts[1]) / 2), max(gap * 2.2, fw * 0.9), fh * 0.28)]
+        spots = [(face.centre, fw * 1.30, fh * 1.35)]
     else:
-        gap = float(np.hypot(*(pts[4] - pts[3])))
-        spots = [(tuple((pts[3] + pts[4]) / 2), max(gap * 1.7, fw * 0.6), fh * 0.27)]
+        # Adult eyes are about 63 mm apart, which gives a rough ruler. Turned
+        # heads show a smaller gap, so the face width sets a minimum.
+        eye_gap = float(np.hypot(*(pts[1] - pts[0])))
+        mm = max(eye_gap, fw * 0.40) / 63
+        picture = layer.effect in ("emoji", "image")
+        if region == "eyes":
+            if picture:
+                side = max(eye_gap * 0.95, fw * 0.35)
+                spots = [(tuple(pts[0]), side, side), (tuple(pts[1]), side, side)]
+            else:
+                # Eye opening of about 11 mm plus 3 mm above and below.
+                spots = [(tuple((pts[0] + pts[1]) / 2), max(160 * mm, fw * 1.12), 17 * mm)]
+        else:
+            mouth = _line_angle(pts[3], pts[4])
+            if abs(_difference(mouth, angle)) < np.radians(35):
+                angle = mouth  # follow the mouth itself
+            # Lips of about 19 mm plus 3 mm above and below.
+            size = (60 * mm, 60 * mm) if picture else (max(115 * mm, fw * 0.82), 25 * mm)
+            spots = [(tuple((pts[3] + pts[4]) / 2), *size)]
 
     cos, sin = np.cos(angle), np.sin(angle)
     ox, oy = layer.offset_x / 100 * fw, layer.offset_y / 100 * fw
@@ -211,7 +225,8 @@ def _text_mask(text: str, font: str, size_pct: int, w: int, h: int) -> np.ndarra
 def _load_picture(path: str, _modified: float) -> np.ndarray:
     with Image.open(path) as im:
         im = ImageOps.exif_transpose(im).convert("RGBA")
-        im.thumbnail((MAX_PATCH, MAX_PATCH))
+        side = min(im.size)  # always 1:1, cut from the middle
+        im = ImageOps.fit(im, (min(side, MAX_PATCH),) * 2)
         return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGBA2BGRA)
 
 
@@ -227,7 +242,7 @@ def emoji_names() -> list[str]:
 def _picture_for(layer: Layer, index: int, is_video: bool) -> np.ndarray:
     if layer.effect == "image":
         if not layer.image_path:
-            raise ValueError("Choose an image for the 'Own image' layer first.")
+            raise ValueError("Upload an image for the 'Own image' layer first.")
         return load_picture(layer.image_path)
     name = layer.emoji
     if name == RANDOM_EMOJI:
@@ -354,10 +369,7 @@ def _blur(src: np.ndarray, layer: Layer, face_w: float):
 def _fit_picture(area: Area, picture: np.ndarray, region: str) -> Area:
     """Keep the picture's proportions while covering the area."""
     ph, pw = picture.shape[:2]
-    if region == "face":
-        scale = max(area.w / pw, area.h / ph)
-    else:
-        scale = area.w / pw
+    scale = max(area.w / pw, area.h / ph) if region == "face" else area.w / pw
     return Area(area.cx, area.cy, pw * scale, ph * scale, area.angle)
 
 
@@ -404,7 +416,7 @@ def _draw(frame, area: Area, layer: Layer, face_w: float, index: int, time: floa
         elif layer.effect == "blur":
             content, mask = _blur(src, layer, patch_face_w)
         elif layer.effect == "glitch":
-            rng = np.random.default_rng([index, int(time * layer.speed), 77])
+            rng = np.random.default_rng([index, int(time * layer.speed) if layer.moving else 0, 77])
             draw = _safe_glitch if layer.glitch_mode == "safe" else _real_glitch
             content, mask = draw(src, layer, rng, patch_face_w)
         else:
@@ -431,8 +443,12 @@ def apply_layers(
         for index, face in enumerate(faces):
             if face.enabled:
                 for area in region_areas(face, layer):
-                    _draw(out, area, layer, min(face.w, face.h), index, time, is_video)
+                    _draw(out, area, layer, min(face.box_w, face.box_h), index, time, is_video)
     return out
+
+
+def is_moving(layers: list[Layer]) -> bool:
+    return any(l.effect == "glitch" and l.moving and l.opacity for l in layers)
 
 
 # --- Privacy label ----------------------------------------------------------
