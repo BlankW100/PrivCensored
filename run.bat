@@ -15,8 +15,8 @@ echo First run: downloading what PrivCensored needs. This happens once.
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt || goto failed
 echo ok> ".venv\ready"
 :start
-".venv\Scripts\python.exe" -m privcensored %*
-if errorlevel 1 pause
+rem No console window: clicking inside one would pause the program.
+start "" ".venv\Scripts\pythonw.exe" -m privcensored %*
 exit /b
 :failed
 echo Setup did not finish. Check your internet connection and run this file again.
