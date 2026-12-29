@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..body import has_big_model
 from ..effects import (
     BODY_REGIONS, CHEST_STYLES, EFFECTS, EMOJI_DIR, FONTS, LEVEL_NAMES, RANDOM_EMOJI, REGIONS, Layer, emoji_names, load_picture,
     privacy_level, wants_body, wants_faces,
@@ -110,7 +111,9 @@ class LayerPanel(QFrame):
         self.face_box.clicked.connect(self._faces_clicked)
         root.addWidget(self.face_box)
         self.body_box = QCheckBox("Exposed 18+ body parts")
-        self.body_box.setToolTip("Finds visibly nude breasts, genitals and buttocks. Covered ones are ignored")
+        self.body_box.setToolTip("Finds visibly nude breasts, genitals and buttocks. Covered ones are ignored.\n"
+                                 + ("Every match is checked by the large NudeNet model" if has_big_model() else
+                                    "For fewer mistakes, add the large NudeNet model: see the README"))
         self.body_box.clicked.connect(self._body_clicked)
         root.addWidget(self.body_box)
 

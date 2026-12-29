@@ -6,18 +6,26 @@ FaceDetector, so the same tracking follows both through a video.
 """
 from __future__ import annotations
 
-
 import cv2
 import numpy as np
 
 from .detector import Face
-from .engine import Net
+from .engine import MODELS, Net
 
 PARTS = {"breasts": "Breasts", "genitals": "Genitals", "buttocks": "Buttocks", "male_chest": "Male chest"}
 # Column in the model's output -> our name.
 _CLASSES = {2: "buttocks", 3: "breasts", 4: "genitals", 5: "male_chest", 6: "buttocks", 14: "genitals"}
 _BREAST, _MALE_CHEST, _FACE_FEMALE, _FACE_MALE = 3, 5, 1, 12
 CHESTS = ("breasts", "male_chest")
+# Things the model knows that are not 18+, but get mistaken for it: faces, feet,
+# armpits, bellies and covered parts.
+_HARMLESS = [i for i in range(18) if i not in _CLASSES]
+# NudeNet's larger model, about 100 MB. Used for checking if the user added it.
+BIG_MODEL = "640m.onnx"
+
+
+def has_big_model() -> bool:
+    return (MODELS / BIG_MODEL).is_file()
 
 
 def same_sort(a: str, b: str) -> bool:
@@ -76,9 +84,12 @@ class BodyDetector:
         self.light = light  # videos: a smaller picture and no close-ups
         self._frames = 0
         self._net = Net("nudenet_320n.onnx", gpu)
+        self._gpu = gpu
+        self._big: Net | None = None  # loaded when first needed
+        self._big_failed = not has_big_model()
 
     def _scan(self, frame: np.ndarray, box, least: float, size: int = 320, mirror: bool = False,
-              whole: bool = False):
+              whole: bool = False, net: Net | None = None):
         """Search one square crop, given as (x, y, side) in the frame.
 
         Returns the parts, and the faces as (x, y, female score, male score).
@@ -96,7 +107,7 @@ class BodyDetector:
         square[top : top + h, left : left + w] = cv2.resize(frame[ay:by, ax:bx], (w, h), interpolation=how)
         if mirror:
             square = np.ascontiguousarray(square[:, ::-1])
-        rows = self._net.run(cv2.dnn.blobFromImage(square, 1 / 255, swapRB=True), whole)[0][0].T
+        rows = (net or self._net).run(cv2.dnn.blobFromImage(square, 1 / 255, swapRB=True), whole)[0][0].T
         centres = rows[:, :4].copy()
         if mirror:
             centres[:, 0] = size - centres[:, 0]
@@ -106,7 +117,10 @@ class BodyDetector:
         best, score = wanted.argmax(1), wanted.max(1)
         names = list(_CLASSES.values())
         parts = []
+        harmless = np.flatnonzero(scores[:, _HARMLESS].max(1) > least)
         for i in np.flatnonzero(score >= least):
+            if self._harmless(centres[i], score[i], centres[harmless], scores[harmless][:, _HARMLESS].max(1)):
+                continue
             cx, cy, pw, ph = map(float, centres[i])
             part = Face.from_box(cx - pw / 2 + x0, cy - ph / 2 + y0, pw, ph)
             part.manual, part.score, part.kind = False, float(score[i]), names[best[i]]
@@ -119,6 +133,17 @@ class BodyDetector:
             for i in np.flatnonzero(np.maximum(female, male) > 0.2)
         ]
         return merge_parts(parts), faces
+
+    @staticmethod
+    def _harmless(box: np.ndarray, score: float, others: np.ndarray, their_scores: np.ndarray) -> bool:
+        """Is the same spot more likely a foot, an armpit, something covered...?"""
+        if not len(others):
+            return False
+        low = np.maximum(box[:2] - box[2:] / 2, others[:, :2] - others[:, 2:] / 2)
+        high = np.minimum(box[:2] + box[2:] / 2, others[:, :2] + others[:, 2:] / 2)
+        shared = np.prod(np.maximum(high - low, 0), axis=1)
+        overlap = shared / (np.prod(box[2:]) + np.prod(others[:, 2:], axis=1) - shared)
+        return bool(np.any((overlap > 0.5) & (their_scores > 1.15 * score)))
 
     @staticmethod
     def _settle(parts: list[Face], faces) -> list[Face]:
@@ -182,7 +207,15 @@ class BodyDetector:
         whole = (0, 0, max(frame.shape[:2]))
         scans = [(whole, 320, False), (whole, 480, True), (whole, 640, False), (whole, 640, True)]
         scans += [(tile, 320, False) for tile in self._tiles(frame)]
-        return self._search(frame, scans, self.threshold)
+        parts = self._search(frame, scans, self.threshold)
+        real = [self.confirm(frame, part) for part in parts]
+        # One proven side of a chest is enough for both.
+        for pair in pair_chests(parts):
+            sides = [i for i, part in enumerate(parts) if any(part is side for side in pair)]
+            if any(real[i] for i in sides):
+                for i in sides:
+                    real[i] = True
+        return [part for part, ok in zip(parts, real) if ok]
 
     def set_turn(self, number: int) -> None:
         """Frames take turns with some searches. Say which turn is next."""
@@ -198,8 +231,39 @@ class BodyDetector:
             scans.append((tiles[self._frames % len(tiles)], 320, False))
         return self._search(frame, scans, least)
 
-    def confirm(self, _frame: np.ndarray, _part: Face) -> bool:
-        return True  # there is no second model for body parts
+    def confirm(self, frame: np.ndarray, part: Face) -> bool:
+        """Look again from several distances. Real parts are recognised in most
+        of these views, while cups, folds and reflections are only in a few."""
+        big = self._ask_big_model(frame, part)
+        if big is not None:
+            return big
+        views = [
+            max(self._view(frame, part, zoom, mirror) for mirror in (False, True)) for zoom in (2, 3, 4.5, 7)
+        ]
+        return sum(v >= 0.1 for v in views) >= 3 and sum(sorted(views)[1:]) / 3 >= 0.9 * self.threshold
+
+    def _view(self, frame: np.ndarray, part: Face, zoom: float, mirror: bool, net: Net | None = None) -> float:
+        """How sure the model is about this part, seen in a crop `zoom` times its size."""
+        size = max(part.box_w, part.box_h)
+        side = round(max(size * zoom, 40))
+        cx, cy = part.centre
+        box = (round(cx - side / 2), round(cy - side / 2), side)
+        found = self._scan(frame, box, 0.05, 640 if net else 320, mirror, net=net)[0]
+        return max((
+            p.score for p in found if same_sort(p.kind, part.kind) and 0.4 < max(p.w, p.h) / size < 2.2
+            and np.hypot(p.centre[0] - cx, p.centre[1] - cy) < 0.6 * size
+        ), default=0.0)
+
+    def _ask_big_model(self, frame: np.ndarray, part: Face) -> bool | None:
+        if self._big_failed:
+            return None
+        try:
+            self._big = self._big or Net(BIG_MODEL, self._gpu)
+            views = [self._view(frame, part, zoom, False, self._big) for zoom in (3, 6)]
+        except Exception:  # a broken or different file: go on without it
+            self._big_failed, self._big = True, None
+            return None
+        return max(views) >= self.threshold
 
     def look_near(self, frame: np.ndarray, part: Face, _angle: float) -> Face | None:
         side = round(max(part.box_w, part.box_h, 40) * 4)

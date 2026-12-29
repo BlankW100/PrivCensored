@@ -781,3 +781,36 @@ def test_no_graphics_card_falls_back_to_the_processor(monkeypatch):
     monkeypatch.setattr(engine._CardModel, "get", broken)
     blob = np.zeros((1, 3, 64, 64), np.float32)
     assert len(engine.Net("centerface.onnx", gpu=True).run(blob, whole=True)) == 4
+
+
+def test_body_parts_need_to_be_seen_from_several_distances(monkeypatch):
+    detector, part = BodyDetector(), Face.from_box(100, 100, 50, 50)
+    part.kind = "breasts"
+    views = {}
+    monkeypatch.setattr(detector, "_big_failed", True)
+    monkeypatch.setattr(detector, "_view", lambda frame, part, zoom, mirror, net=None: views[zoom])
+    views.update({2: 0.0, 3: 0.3, 4.5: 0.7, 7: 0.7})
+    assert detector.confirm(None, part)
+    views.update({2: 0.7, 3: 0.4, 4.5: 0.0, 7: 0.0})
+    assert not detector.confirm(None, part), "only recognised close up"
+
+
+def test_a_foot_is_not_a_body_part():
+    box, feet = np.array([50.0, 50, 20, 20]), np.array([[51.0, 50, 20, 22]])
+    assert BodyDetector._harmless(box, 0.3, feet, np.array([0.6]))
+    assert not BodyDetector._harmless(box, 0.6, feet, np.array([0.6]))
+    assert not BodyDetector._harmless(box, 0.3, feet + [[100, 0, 0, 0]], np.array([0.6]))
+
+
+def test_a_broken_big_model_is_ignored(monkeypatch, tmp_path):
+    from privcensored import body, engine
+
+    (tmp_path / "640m.onnx").write_bytes(b"not a model")
+    detector = BodyDetector()
+    for module in (body, engine):
+        monkeypatch.setattr(module, "MODELS", tmp_path)
+    detector._big_failed = False
+    part = Face.from_box(20, 20, 20, 20)
+    part.kind = "breasts"
+    assert body.has_big_model() and detector._ask_big_model(np.zeros((80, 80, 3), np.uint8), part) is None
+    assert detector._big_failed

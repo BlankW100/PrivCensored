@@ -78,6 +78,23 @@ saved as presets.
 Export one file, or all of them as separate files or one ZIP. Video GIFs get very
 large, so keep them short and small.
 
+## Looking closely
+
+Scroll with the mouse over the picture to zoom in on that spot, up to 10x. Drag an empty part
+of the picture (or use the middle button) to move around. Scroll out to see everything again.
+F11, the **Full screen** button or a double-click on an empty part shows only the picture. Esc
+goes back.
+
+## Fewer mistakes in the 18+ search
+
+Every match is looked at again from several distances and dropped if it is only recognised in
+a few of them, or if it is more likely a foot, an armpit, a belly or something covered.
+
+NudeNet also has a larger model, which its makers trained at a higher resolution. It is about
+100 MB, so it is not included. To use it, download `640m.onnx` from the
+[NudeNet page](https://github.com/notAI-tech/NudeNet), put it in `privcensored/models/` and
+restart the app. It then has the last word on every match. This is slower.
+
 ## Speed and power
 
 **Power** sets how much of the processor a search may use: Low (a quarter), Medium (half,
@@ -116,7 +133,7 @@ The label rates the current look, not whether every face was found.
 - When people cross closely in front of each other, their numbers can swap. This
   matters if one of them is left visible, so check those moments.
 - A person who leaves and comes back, or appears after a cut, counts as someone new.
-- The 18+ search uses a small model. It misses some parts and has false matches, so never
+- The 18+ search uses a small model. It misses some parts and has some false matches, so never
   rely on it alone. It says nothing about the age or consent of the people in a picture.
 - A bare chest counts as male, and is left alone, only when a clearly male face is near it.
   Otherwise it is covered, and can be uncovered by hand.

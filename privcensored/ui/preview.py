@@ -12,6 +12,7 @@ from ..detector import Face, Nudge
 from ..effects import Area
 
 ACCENT, OFF = QColor("#4cc2b2"), QColor("#f2b85c")
+MAX_ZOOM = 10.0
 GRIP = 5  # half the size of a handle, in screen pixels
 # Handle positions on a cover, in halves of its size.
 GRIPS = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
@@ -54,6 +55,7 @@ class Preview(QWidget):
     drag_started = Signal()
     nudged = Signal(int, str, object)  # person, region, Nudge
     box_drawn = Signal(float, float, float, float)
+    fullscreen_wanted = Signal()
 
     def __init__(self):
         super().__init__()
@@ -70,6 +72,9 @@ class Preview(QWidget):
         self._end: QPointF | None = None
         self._drag: _Drag | None = None
         self._hover = -1
+        self.zoom = 1.0  # 1 fits the whole picture
+        self._middle = (0.5, 0.5)  # what is in the middle when zoomed in, as parts of the picture
+        self._pan: QPointF | None = None  # last mouse position while moving the picture
 
     def set_frame(self, frame: np.ndarray | None, faces: list[Face], covers: list[Cover], editable: bool) -> None:
         if frame is None:
@@ -83,6 +88,11 @@ class Preview(QWidget):
             self._drag = self._start = None
         self.update()
 
+    def fit(self) -> None:
+        """Show the whole picture again."""
+        self.zoom, self._middle, self._pan = 1.0, (0.5, 0.5), None
+        self.update()
+
     def select(self, person: int) -> None:
         self.selected = person
         self.update()
@@ -91,9 +101,41 @@ class Preview(QWidget):
 
     def _view(self) -> tuple[QRectF, float]:
         size = self.image.size()
-        scale = min(self.width() / size.width(), self.height() / size.height(), 4.0)
+        scale = min(self.width() / size.width(), self.height() / size.height(), 4.0) * self.zoom
         w, h = size.width() * scale, size.height() * scale
-        return QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h), scale
+
+        def start(room: float, length: float, middle: float) -> float:
+            if length <= room:
+                return (room - length) / 2
+            return min(0.0, max(room - length, room / 2 - middle * length))  # no gaps at the edges
+
+        x, y = start(self.width(), w, self._middle[0]), start(self.height(), h, self._middle[1])
+        return QRectF(x, y, w, h), scale
+
+    def _place(self, spot: QPointF, pos: QPointF) -> None:
+        """Move the picture so that `spot` in it is at `pos` on the screen."""
+        _, scale = self._view()
+        size = self.image.size()
+        self._middle = (
+            (spot.x() + (self.width() / 2 - pos.x()) / scale) / size.width(),
+            (spot.y() + (self.height() / 2 - pos.y()) / scale) / size.height(),
+        )
+        rect, _ = self._view()  # remember where it stopped at an edge
+        self._middle = (
+            (self.width() / 2 - rect.x()) / rect.width(), (self.height() / 2 - rect.y()) / rect.height()
+        )
+        self.update()
+
+    def wheelEvent(self, event):
+        if self.image is None or self._drag or self._start or not event.angleDelta().y():
+            return
+        pos = event.position()
+        spot = self._to_image(pos)
+        self.zoom = float(np.clip(self.zoom * 1.0015 ** event.angleDelta().y(), 1.0, MAX_ZOOM))
+        if self.zoom < 1.03:
+            self.zoom = 1.0
+        self._place(spot, pos)
+        event.accept()
 
     def _to_image(self, pos: QPointF, clamp: bool = False) -> QPointF:
         rect, scale = self._view()
@@ -161,6 +203,11 @@ class Preview(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(rect, self.image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.zoom > 1:
+            painter.setPen(QColor("#ffffff"))
+            label = QRectF(10, 10, 64, 24)
+            painter.fillRect(label, QColor(0, 0, 0, 150))
+            painter.drawText(label, Qt.AlignmentFlag.AlignCenter, f"{self.zoom * 100:.0f}%")
         painter.setClipRect(rect.adjusted(-30, -30, 30, 30))
         for face in self.faces:
             if face.person == self.selected:
@@ -205,7 +252,12 @@ class Preview(QWidget):
     # --- mouse ---
 
     def mousePressEvent(self, event):
-        if self.image is None or not self.editable or event.button() != Qt.MouseButton.LeftButton:
+        if self.image is None:
+            return
+        left = event.button() == Qt.MouseButton.LeftButton
+        if self.zoom > 1 and (event.button() == Qt.MouseButton.MiddleButton or (left and not self.editable)):
+            self._pan = event.position()
+        if not self.editable or not left:
             return
         if self.drawing:
             self._start = self._end = self._to_image(event.position(), clamp=True)
@@ -216,6 +268,8 @@ class Preview(QWidget):
             self.selected_changed.emit(person)
         if cover:
             self._drag = _Drag(cover, grip, self._to_image(event.position()))
+        elif self.zoom > 1:
+            self._pan = event.position()
 
     def mouseDoubleClickEvent(self, event):
         if self.image is not None and self.editable and not self.drawing:
@@ -223,9 +277,20 @@ class Preview(QWidget):
             if person >= 0:
                 self._drag = None
                 self.toggled.emit(person)
+                return
+        if self.image is not None and not self.drawing:
+            self._drag = None
+            self.fullscreen_wanted.emit()
 
     def mouseMoveEvent(self, event):
-        if self.image is None or not self.editable:
+        if self.image is None:
+            return
+        if self._pan:
+            before, self._pan = self._pan, event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._place(self._to_image(before), self._pan)
+            return
+        if not self.editable:
             return
         if self._start:
             self._end = self._to_image(event.position(), clamp=True)
@@ -283,6 +348,9 @@ class Preview(QWidget):
 
     def mouseReleaseEvent(self, _event):
         self._drag = None
+        if self._pan:
+            self._pan = None
+            self.unsetCursor()
         if not self._start:
             return
         box = QRectF(self._start, self._end).normalized()

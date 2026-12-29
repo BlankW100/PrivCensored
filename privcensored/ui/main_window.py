@@ -125,17 +125,22 @@ class MainWindow(QMainWindow):
         self.preview.drag_started.connect(self._remember)
         self.preview.nudged.connect(self._nudge)
         self.preview.box_drawn.connect(self._add_box)
+        self.preview.fullscreen_wanted.connect(self._toggle_fullscreen)
 
         middle = QHBoxLayout()
         middle.setSpacing(10)
-        middle.addWidget(self._files_panel())
+        files_panel = self._files_panel()
+        middle.addWidget(files_panel)
         middle.addLayout(self._preview_area(), 1)
         middle.addWidget(self.panel)
-        root = QVBoxLayout()
+        root = self.root = QVBoxLayout()
         root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(10)
         root.addLayout(middle, 1)
-        root.addWidget(self._export_bar())
+        export_bar = self._export_bar()
+        root.addWidget(export_bar)
+        self.around = (files_panel, self.panel, export_bar, self.tools, self.info)  # hidden in full screen
+        self.was_maximized = False
         body = QWidget()
         body.setLayout(root)
         self.setCentralWidget(body)
@@ -149,6 +154,9 @@ class MainWindow(QMainWindow):
         self.glitch_timer = QTimer(self, interval=70)  # keeps a moving glitch moving
         self.glitch_timer.timeout.connect(self._render)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._play_or_pause)
+        QShortcut(QKeySequence(Qt.Key.Key_F11), self, self._toggle_fullscreen)
+        self.leave_key = QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._toggle_fullscreen)
+        self.leave_key.setEnabled(False)
         QShortcut(QKeySequence.StandardKey.Undo, self, self._undo)
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self._skip(-SKIP_SECONDS))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self._skip(SKIP_SECONDS))
@@ -251,6 +259,9 @@ class MainWindow(QMainWindow):
         row.addWidget(self.timeline, 1)
         row.addWidget(self.clock)
         row.addWidget(self.speed)
+        self.full_button = QPushButton("Full screen")
+        self.full_button.setToolTip("F11, or double-click an empty part of the picture. Esc goes back")
+        self.full_button.clicked.connect(self._toggle_fullscreen)
         box.addWidget(self.video_row)
         self.people = PeopleStrip()
         self.people.picked.connect(self._pick)
@@ -260,7 +271,9 @@ class MainWindow(QMainWindow):
         self.people.all_set.connect(self._cover_everyone)
         box.addWidget(self.people)
 
-        tools = QHBoxLayout()
+        self.tools = QWidget()
+        tools = QHBoxLayout(self.tools)
+        tools.setContentsMargins(0, 0, 0, 0)
         self.original = QPushButton("Show original")
         self.original.setCheckable(True)
         self.original.toggled.connect(self._show_original)
@@ -293,7 +306,10 @@ class MainWindow(QMainWindow):
         tools.addStretch(1)
         tools.addWidget(QLabel("Sensitivity"))
         tools.addWidget(self.sensitivity)
-        box.addLayout(tools)
+        row = QHBoxLayout()
+        row.addWidget(self.tools, 1)
+        row.addWidget(self.full_button, 0, Qt.AlignmentFlag.AlignRight)
+        box.addLayout(row)
         self.info = QLabel(objectName="hint")
         self.info.setWordWrap(True)
         box.addWidget(self.info)
@@ -389,6 +405,7 @@ class MainWindow(QMainWindow):
             self.reader.close()
         self.reader = self.file = None
         self.preview.select(-1)
+        self.preview.fit()
         self._set_frame(None, [])
         self.time = 0.0
         self.draw_button.setChecked(False)
@@ -1186,6 +1203,25 @@ class MainWindow(QMainWindow):
         box.exec()
         if show and box.clickedButton() is show:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.export_folder)))
+
+    def _toggle_fullscreen(self) -> None:
+        """Only the picture and its controls, over the whole screen."""
+        full = not self.leave_key.isEnabled()
+        self.leave_key.setEnabled(full)
+        for widget in self.around:
+            widget.setVisible(not full)
+        self.people.setMaximumHeight(0 if full else 16777215)
+        margin = 4 if full else 10
+        self.root.setContentsMargins(margin, margin, margin, margin)
+        self.full_button.setText("Leave full screen" if full else "Full screen")
+        if full:
+            self.was_maximized = self.isMaximized()
+            self.showFullScreen()
+        elif self.was_maximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self.preview.setFocus()
 
     def closeEvent(self, event) -> None:
         self._stop_player()

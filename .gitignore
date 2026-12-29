@@ -23,3 +23,6 @@ exports/
 # Editors
 .vscode/
 .idea/
+
+# Large optional model, added by hand
+privcensored/models/640m.onnx

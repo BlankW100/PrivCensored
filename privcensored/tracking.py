@@ -526,7 +526,8 @@ class Tracker:
 
     def _believable(self, track: _Track) -> bool:
         """Drop likely false matches: one unsure sighting, or almost all weak."""
-        if track.checked and track.confirmed < 0.3 * track.checked:
+        need = 0.3 if next(iter(track.faces.values())).kind == "face" else 0.5
+        if track.checked and track.confirmed < need * track.checked:
             return False
         large = np.median([_size(f) for f in track.faces.values()]) > 0.9 * self._short
         if large and track.checked and track.confirmed < 0.7 * track.checked:
