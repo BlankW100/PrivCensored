@@ -154,7 +154,8 @@ def _upright(frame: av.VideoFrame) -> np.ndarray:
     """Decode to BGR and apply the rotation phones store as metadata."""
     pixels = frame.to_ndarray(format="bgr24")
     turns = round((getattr(frame, "rotation", 0) or 0) / 90) % 4
-    return np.ascontiguousarray(np.rot90(pixels, turns)) if turns else pixels
+    # The decoder may pad each row; the preview and OpenCV need plain arrays.
+    return np.ascontiguousarray(np.rot90(pixels, turns) if turns else pixels)
 
 
 class VideoReader:
