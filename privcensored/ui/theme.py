@@ -23,10 +23,13 @@ QListWidget, QLineEdit { background: #1b1e21; border: 1px solid #4b535a; border-
 QListWidget:focus, QLineEdit:focus { border-color: #6fd8ca; }
 QListWidget::item { padding: 6px; border-radius: 4px; }
 QListWidget::item:selected { background: #1f5f58; color: #ffffff; }
-QToolButton#person { background: #23272b; border: 2px solid #37a597; border-radius: 6px; }
+QToolButton#person { background: #23272b; border: 2px solid #3a4148; border-radius: 6px; font-size: 11px; }
 QToolButton#person:hover { background: #343a40; }
-QToolButton#person:checked { border: 2px dashed #f2b85c; color: #f2b85c; }
+QToolButton#person:checked { border-color: #4cc2b2; background: #1f3d3a; }
 QToolButton#person:focus { background: #343a40; }
+QPushButton#switch { padding: 0; font-size: 12px; background: #1f5f58; border-color: #37a597; }
+QPushButton#switch:hover { background: #277a71; }
+QPushButton#switch[off="true"] { background: #4a3a1c; border-color: #f2b85c; color: #f2b85c; }
 QScrollBar:horizontal { background: transparent; height: 8px; }
 QScrollBar::handle:horizontal { background: #4b535a; border-radius: 4px; min-width: 30px; }
 QSlider { min-height: 20px; }

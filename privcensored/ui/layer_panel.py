@@ -8,27 +8,27 @@ from PySide6.QtCore import QSize, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
-    QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QSlider, QToolButton, QVBoxLayout,
+    QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout,
     QWidget,
 )
 
 from ..effects import (
-    EFFECTS, EMOJI_DIR, FONTS, LEVEL_NAMES, RANDOM_EMOJI, REGIONS, Layer, emoji_names, load_picture,
-    privacy_level,
+    BODY_REGIONS, EFFECTS, EMOJI_DIR, FONTS, LEVEL_NAMES, RANDOM_EMOJI, REGIONS, Layer, emoji_names, load_picture,
+    privacy_level, wants_body,
 )
 from .theme import LEVEL_COLORS
 
 UPLOAD = "Upload own image..."
 BUILT_IN = {
     "Face mosaic": [Layer()],
-    "Solid black cover": [Layer(effect="cover", corner=100)],
+    "Solid black cover": [Layer(effect="cover")],
     "Black eye bar": [Layer(region="eyes", effect="cover")],
     "CENSORED eye bar": [Layer(region="eyes", effect="cover", text="CENSORED")],
     "CENSORED mouth bar": [Layer(region="mouth", effect="cover", text="CENSORED")],
-    "REDACTED face": [Layer(effect="cover", text="REDACTED", corner=100)],
+    "REDACTED face": [Layer(effect="cover", text="REDACTED")],
     "Glitch face": [Layer(effect="glitch")],
     "Emoji face": [Layer(effect="emoji")],
-    "Soft blur": [Layer(effect="blur", corner=100)],
+    "Soft blur": [Layer(effect="blur")],
     "Mosaic + eye bar": [Layer(), Layer(region="eyes", effect="cover", text="CENSORED")],
 }
 ADVICE = {
@@ -103,6 +103,11 @@ class LayerPanel(QFrame):
             buttons.addWidget(button)
         root.addLayout(buttons)
 
+        self.body_box = QCheckBox("Also cover exposed 18+ body parts")
+        self.body_box.setToolTip("Finds visibly nude breasts, genitals and buttocks. Covered ones are ignored")
+        self.body_box.clicked.connect(self._body_clicked)
+        root.addWidget(self.body_box)
+
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -143,11 +148,13 @@ class LayerPanel(QFrame):
 
     def _notify(self) -> None:
         level = privacy_level(self.layers)
-        self.badge.setText(f"Privacy: {LEVEL_NAMES[level]}")
+        body_only = level == 0 and bool(self.layers)
+        self.badge.setText("Faces are not covered" if body_only else f"Privacy: {LEVEL_NAMES[level]}")
         self.badge.setStyleSheet(
             f"background: {LEVEL_COLORS[level]}; color: white; border-radius: 6px; padding: 6px; font-weight: 600;"
         )
-        self.advice.setText(ADVICE[level])
+        self.advice.setText("Add a face layer to hide who it is." if body_only else ADVICE[level])
+        self.body_box.setChecked(wants_body(self.layers))
         self.changed.emit()
 
     def _refresh_list(self, row: int) -> None:
@@ -161,6 +168,13 @@ class LayerPanel(QFrame):
         self._notify()
 
     # --- layers ---
+
+    def _body_clicked(self, on: bool) -> None:
+        if on:
+            self.layers.append(Layer(region="body", effect="cover"))
+        else:
+            self.layers[:] = [layer for layer in self.layers if layer.region not in BODY_REGIONS]
+        self._refresh_list(len(self.layers) - 1)
 
     def _add(self) -> None:
         self.layers.append(Layer(region="eyes", effect="cover"))
@@ -323,10 +337,22 @@ class LayerPanel(QFrame):
         self._slider(form, "Width" if effect not in ("emoji", "image") else "Size", "width", 50, 250)
         if effect not in ("emoji", "image"):
             self._slider(form, "Height", "height", 50, 250)
-            self._slider(form, "Round corners", "corner", 0, 100)
+            self._shape(form)
         self._slider(form, "Tilt", "rotate", -180, 180, "°")
         self._slider(form, "Move across", "offset_x", -100, 100)
         self._slider(form, "Move down", "offset_y", -100, 100)
+
+    def _shape(self, form: QFormLayout) -> None:
+        corner = self.current.corner
+        box = QComboBox()
+        box.setAccessibleName("Shape")
+        for name, value in (("Rectangle", 0), ("Rounded", 40), ("Oval", 100)):
+            box.addItem(name, value)
+        box.setCurrentIndex(0 if corner <= 0 else 2 if corner >= 100 else 1)
+        box.activated.connect(lambda i: self._set("corner", box.itemData(i), rebuild=True))
+        form.addRow("Shape", box)
+        if 0 < corner < 100:
+            self._slider(form, "Roundness", "corner", 1, 99)
 
     def _emoji(self, form: QFormLayout) -> None:
         box = QComboBox()

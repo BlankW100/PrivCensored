@@ -1,12 +1,26 @@
-"""A row with everyone found in a video. Click a person to cover or uncover them."""
+"""A row with everything found in the photo or video.
+
+Clicking a card shows where it is in the picture. The button under it covers or
+uncovers it, or removes a box that was drawn by hand.
+"""
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPixmap
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
 
-from ..tracking import Analysis
+
+@dataclass
+class Card:
+    person: int
+    name: str
+    thumb: np.ndarray | None  # BGR
+    covered: bool
+    drawn: bool
+    tip: str = ""
 
 
 def _icon(picture: np.ndarray | None) -> QIcon:
@@ -18,12 +32,15 @@ def _icon(picture: np.ndarray | None) -> QIcon:
 
 
 class PeopleStrip(QWidget):
+    picked = Signal(int)
     toggled = Signal(int)
     all_set = Signal(bool)  # True covers everyone
 
     def __init__(self):
         super().__init__()
-        self.buttons: dict[int, QToolButton] = {}
+        self.pictures: dict[int, QToolButton] = {}
+        self.switches: dict[int, QPushButton] = {}
+        self._shown: list = []
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(4)
@@ -39,53 +56,68 @@ class PeopleStrip(QWidget):
         root.addLayout(top)
         self.area = QScrollArea()
         self.area.setWidgetResizable(True)
-        self.area.setFixedHeight(104)
+        self.area.setFixedHeight(122)
         self.area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         root.addWidget(self.area)
 
-    def show_people(self, analysis: Analysis | None, waiting: str = "") -> None:
-        ready = analysis is not None
-        self.cover.setVisible(ready)
-        self.uncover.setVisible(ready)
-        self.area.setVisible(ready)
-        self.buttons = {}
-        if not ready:
-            self.title.setText(waiting)
-            return
-        count = len(analysis.people)
-        self.title.setText(f"{count} found. Click a person to cover or uncover them." if count else "Nobody was found.")
-        self.cover.setEnabled(bool(count))
-        self.uncover.setEnabled(bool(count))
-        self.area.setVisible(bool(count))
+    def show_text(self, text: str) -> None:
+        """Only a line of text, while there is nothing to list yet."""
+        self.title.setText(text)
+        for widget in (self.cover, self.uncover, self.area):
+            widget.setVisible(False)
+        self._shown = []
+
+    def show_cards(self, cards: list[Card], selected: int, note: str = "") -> None:
+        text = f"{len(cards)} found. Click one to see where it is." if cards else "Nothing was found."
+        self.title.setText(f"{text}  {note}".strip())
+        for widget in (self.cover, self.uncover, self.area):
+            widget.setVisible(bool(cards))
+        shown = [(card.person, id(card.thumb)) for card in cards]
+        if shown != self._shown:
+            self._shown = shown
+            self._build(cards)
+        for card in cards:
+            switch = self.switches[card.person]
+            switch.setText("Remove" if card.drawn else "Covered" if card.covered else "Visible")
+            switch.setProperty("off", not card.covered)
+            switch.style().unpolish(switch)
+            switch.style().polish(switch)
+        self.select(selected)
+
+    def _build(self, cards: list[Card]) -> None:
+        self.pictures, self.switches = {}, {}
         page = QWidget()
         row = QHBoxLayout(page)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
-        for person in analysis.people:
-            button = QToolButton()
-            button.setObjectName("person")
-            button.setCheckable(True)
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            button.setIcon(_icon(person.thumb))
-            button.setIconSize(QSize(56, 56))
-            button.setFixedSize(76, 86)
-            start, end = (analysis.times[i] for i in (person.first, person.last))
-            name = "Drawn box" if person.drawn else f"Person {person.number}"
-            button.setToolTip(f"{name}, {_clock(start)} to {_clock(end)}")
-            button.setAccessibleName(name)
-            button.clicked.connect(lambda _=False, n=person.number: self.toggled.emit(n))
-            self.buttons[person.number] = button
-            row.addWidget(button)
+        for card in cards:
+            picture = QToolButton(objectName="person")
+            picture.setCheckable(True)
+            picture.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            picture.setIcon(_icon(card.thumb))
+            picture.setIconSize(QSize(52, 52))
+            picture.setFixedSize(84, 78)
+            picture.setText(card.name)
+            picture.setToolTip(card.tip or card.name)
+            picture.clicked.connect(lambda _=False, n=card.person: self.picked.emit(n))
+            switch = QPushButton(objectName="switch")
+            switch.setFixedSize(84, 24)
+            switch.setAccessibleName(f"Cover {card.name}")
+            switch.clicked.connect(lambda _=False, n=card.person: self.toggled.emit(n))
+            self.pictures[card.person], self.switches[card.person] = picture, switch
+            box = QFrame()
+            column = QVBoxLayout(box)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(3)
+            column.addWidget(picture)
+            column.addWidget(switch)
+            column.addStretch(1)
+            row.addWidget(box)
         row.addStretch(1)
         self.area.setWidget(page)
-        self.refresh(analysis)
 
-    def refresh(self, analysis: Analysis) -> None:
-        for number, button in self.buttons.items():
-            shown = number in analysis.visible
-            button.setChecked(shown)
-            button.setText("Visible" if shown else "Covered")
-
-
-def _clock(seconds: float) -> str:
-    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+    def select(self, person: int) -> None:
+        for number, picture in self.pictures.items():
+            picture.setChecked(number == person)
+        if person in self.pictures:
+            self.area.ensureWidgetVisible(self.pictures[person].parentWidget(), 40, 0)

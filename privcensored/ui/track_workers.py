@@ -5,9 +5,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from ..detector import FaceDetector
 from ..media import Cancelled
-from ..tracking import Analysis, analyse, follow_box
+from ..tracking import Analysis, follow_box, search_video
 
 
 class _Worker(QThread):
@@ -30,12 +29,12 @@ class AnalysisWorker(_Worker):
     progress = Signal(int)
     ready = Signal(object)
 
-    def __init__(self, path: Path, threshold: float, earlier: Analysis | None = None):
+    def __init__(self, path: Path, threshold: float, faces: bool, body: bool):
         super().__init__()
         self.path, self.threshold = path, threshold
-        self.earlier = earlier  # search whose choices are carried over
+        self.faces, self.body = faces, body  # what to look for
         self.part = 0.0
-        self.result: Analysis | None = None
+        self.result = None  # (faces, 18+ parts), see tracking.join
 
     def _report(self, part: float) -> None:
         if int(part * 100) != int(self.part * 100):
@@ -43,23 +42,20 @@ class AnalysisWorker(_Worker):
         self.part = part
 
     def work(self) -> None:
-        result = analyse(
-            self.path, FaceDetector(self.threshold), self._report, self.isInterruptionRequested
+        self.result = search_video(
+            self.path, self.threshold, self.faces, self.body, self._report, self.isInterruptionRequested
         )
-        if self.earlier:
-            result.adopt(self.earlier)
-        self.result = result
-        self.ready.emit(result)
+        self.ready.emit(self.result)
 
 
 class FollowWorker(_Worker):
     ready = Signal(object, object)  # faces, thumbnail
 
-    def __init__(self, path: Path, analysis: Analysis, time: float, box):
+    def __init__(self, path: Path, analysis: Analysis, time: float, box, kind: str):
         super().__init__()
-        self.path, self.analysis, self.time, self.box = path, analysis, time, box
+        self.path, self.analysis, self.time, self.box, self.kind = path, analysis, time, box, kind
 
     def work(self) -> None:
         self.ready.emit(*follow_box(
-            self.path, self.analysis, self.time, self.box, self.isInterruptionRequested
+            self.path, self.analysis, self.time, self.box, self.isInterruptionRequested, self.kind
         ))

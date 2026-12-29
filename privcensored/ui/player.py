@@ -17,7 +17,7 @@ VIEW_SIDE = 1600
 class Player(QThread):
     """Skips frames when the PC cannot keep up, so timing stays right."""
 
-    frame_ready = Signal(object, float, int)  # picture, time, faces covered
+    frame_ready = Signal(object, float, object)  # picture, time, faces
     failed = Signal(str)
 
     def __init__(self, path: Path, start: float, layers: list[Layer], threshold: float,
@@ -80,7 +80,7 @@ class Player(QThread):
                 if self._stop.is_set():
                     return
                 last_shown = perf_counter()
-                self.frame_ready.emit(pixels, time, len(faces))
+                self.frame_ready.emit(pixels, time, small)
         except Exception as error:
             self.failed.emit(str(error))
         finally:

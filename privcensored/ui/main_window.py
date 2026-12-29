@@ -1,6 +1,7 @@
 """The main window: files on the left, preview in the middle, style on the right."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import perf_counter
@@ -12,24 +13,32 @@ from PySide6.QtWidgets import (
     QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
-from ..detector import Face, FaceDetector
-from ..effects import EFFECTS, REGIONS, Layer, apply_layers, is_moving
+from ..body import PARTS, BodyDetector
+from ..detector import Face, FaceDetector, Nudge, same_face
+from ..effects import (
+    EFFECTS, REGIONS, Layer, apply_layers, is_moving, layer_covers, region_areas, wants_body,
+)
 from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
     export_suffix, is_image, load_image, output_path, shrink,
 )
-from ..tracking import Analysis
+from ..tracking import Analysis, join, make_thumb
 from .export_worker import ExportWorker, Job
 from .layer_panel import LayerPanel, copy_look
-from .people_strip import PeopleStrip
+from .people_strip import Card, PeopleStrip
 from .player import VIEW_SIDE, Player
-from .preview import Preview
+from .preview import Cover, Preview
 from .timeline import Timeline
 from .track_workers import AnalysisWorker, FollowWorker
 
 DEFAULT_SENSITIVITY = 40
 SPEEDS = {"0.5x": 0.5, "1x": 1.0, "2x": 2.0, "4x": 4.0}
 SKIP_SECONDS = 5
+
+
+def automatic_searches() -> int:
+    """How many videos to search at once. One search keeps about 4 threads busy."""
+    return max(1, min(4, (os.cpu_count() or 4) // 4))
 
 
 @dataclass
@@ -43,6 +52,9 @@ class MediaFile:
     analysis: Analysis | None = None  # videos, once searched
     outdated: Analysis | None = None  # choices to carry into the next search
     problem: str = ""  # why the search failed
+    body_done: bool = False  # photos: searched for 18+ parts
+    thumbs: dict[int, object] = field(default_factory=dict)  # photos: person -> small picture
+    undo: list = field(default_factory=list)
 
     @property
     def threshold(self) -> float:
@@ -50,19 +62,23 @@ class MediaFile:
 
     @property
     def needs_search(self) -> bool:
-        return not is_image(self.path) and self.analysis is None and not self.problem
+        return not is_image(self.path) and not self.searched and not self.problem
+
+    @property
+    def searched(self) -> bool:
+        return self.analysis is not None and (self.analysis.has_body or not wants_body(self.layers))
 
     def summary(self, searching: int | None = None) -> str:
         look = " + ".join(f"{REGIONS[l.region]} {EFFECTS[l.effect].split(' (')[0].lower()}" for l in self.layers)
         text = f"{self.path.name}\n{look or 'No censoring'}"
         if is_image(self.path):
             return text
-        if self.analysis:
+        if self.searched:
             state = "Ready to review"
         elif self.problem:
             state = "Search failed"
         else:
-            state = "Waiting to be searched" if searching is None else f"Finding people... {searching}%"
+            state = "Waiting to be searched" if searching is None else f"Searching... {searching}%"
         return f"{text}\n{state}"
 
 
@@ -84,14 +100,17 @@ class MainWindow(QMainWindow):
         self.reader: VideoReader | None = None
         self.player: Player | None = None
         self.worker: ExportWorker | None = None
-        self.searcher: AnalysisWorker | None = None
+        self.searchers: dict[Path, AnalysisWorker] = {}  # running searches
         self.follower: FollowWorker | None = None
 
         self.panel = LayerPanel()
         self.panel.changed.connect(self._look_changed)
         self.panel.use_everywhere.connect(self._use_everywhere)
         self.preview = Preview()
-        self.preview.face_clicked.connect(self._toggle_face)
+        self.preview.selected_changed.connect(self._select)
+        self.preview.toggled.connect(self._toggle_person)
+        self.preview.drag_started.connect(self._remember)
+        self.preview.nudged.connect(self._nudge)
         self.preview.box_drawn.connect(self._add_box)
 
         middle = QHBoxLayout()
@@ -117,6 +136,7 @@ class MainWindow(QMainWindow):
         self.glitch_timer = QTimer(self, interval=70)  # keeps a moving glitch moving
         self.glitch_timer.timeout.connect(self._render)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._play_or_pause)
+        QShortcut(QKeySequence.StandardKey.Undo, self, self._undo)
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self._skip(-SKIP_SECONDS))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self._skip(SKIP_SECONDS))
         delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.files, self._remove_file)
@@ -141,6 +161,18 @@ class MainWindow(QMainWindow):
         self.remove_button = QPushButton("Remove from list")
         self.remove_button.setToolTip("Delete key. The file itself stays on your PC")
         self.remove_button.clicked.connect(self._remove_file)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Search at once"))
+        self.at_once = QComboBox()
+        self.at_once.setAccessibleName("Videos to search at once")
+        self.at_once.setToolTip("More is faster on a PC with many cores, but uses more memory")
+        self.at_once.addItem(f"Auto ({automatic_searches()})", automatic_searches())
+        for number in (1, 2, 3, 4, 6):
+            self.at_once.addItem(str(number), number)
+        self.at_once.setCurrentIndex(max(0, self.at_once.findText(str(self.settings.value("at_once", "")))))
+        self.at_once.activated.connect(self._at_once_changed)
+        row.addWidget(self.at_once, 1)
+        box.addLayout(row)
         box.addWidget(self.add_button)
         box.addWidget(self.remove_button)
         return panel
@@ -178,6 +210,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.speed)
         box.addWidget(self.video_row)
         self.people = PeopleStrip()
+        self.people.picked.connect(self._pick)
         self.people.toggled.connect(self._toggle_person)
         self.people.all_set.connect(self._cover_everyone)
         box.addWidget(self.people)
@@ -186,9 +219,9 @@ class MainWindow(QMainWindow):
         self.original = QPushButton("Show original")
         self.original.setCheckable(True)
         self.original.toggled.connect(self._show_original)
-        self.draw_button = QPushButton("Draw missed face")
+        self.draw_button = QPushButton("Draw missed box")
         self.draw_button.setCheckable(True)
-        self.draw_button.setToolTip("Drag a box over a face that was not found")
+        self.draw_button.setToolTip("Drag a box over something that was not found")
         self.draw_button.toggled.connect(self._set_drawing)
         self.sensitivity = QSlider(Qt.Orientation.Horizontal)
         self.sensitivity.setAccessibleName("Detection sensitivity")
@@ -199,6 +232,19 @@ class MainWindow(QMainWindow):
         self.sensitivity.valueChanged.connect(self._sensitivity_changed)
         tools.addWidget(self.original)
         tools.addWidget(self.draw_button)
+        self.draw_kind = QComboBox()
+        self.draw_kind.setAccessibleName("What the drawn box covers")
+        for value, name in {"face": "Face", **PARTS}.items():
+            self.draw_kind.addItem(name, value)
+        tools.addWidget(self.draw_kind)
+        self.undo_button = QPushButton("Undo")
+        self.undo_button.setToolTip("Take back the last change to a cover (Ctrl+Z)")
+        self.undo_button.clicked.connect(self._undo)
+        tools.addWidget(self.undo_button)
+        self.reset_button = QPushButton("Reset box")
+        self.reset_button.setToolTip("Put the selected cover back where it was found")
+        self.reset_button.clicked.connect(self._reset_box)
+        tools.addWidget(self.reset_button)
         tools.addStretch(1)
         tools.addWidget(QLabel("Sensitivity"))
         tools.addWidget(self.sensitivity)
@@ -280,8 +326,7 @@ class MainWindow(QMainWindow):
         row = self.files.currentRow()
         if row < 0 or self.worker:
             return
-        if self.searcher and self.searcher.path == self.media[row].path:
-            self._stop_search()
+        self._stop_search(self.media[row].path)
         self.files.blockSignals(True)
         self.files.takeItem(row)
         del self.media[row]
@@ -298,6 +343,7 @@ class MainWindow(QMainWindow):
         if self.reader:
             self.reader.close()
         self.reader = self.file = None
+        self.preview.select(-1)
         self._set_frame(None, [])
         self.time = 0.0
         self.draw_button.setChecked(False)
@@ -309,19 +355,18 @@ class MainWindow(QMainWindow):
             try:
                 if is_image(file.path):
                     pixels, _ = load_image(file.path)
-                    if file.faces is None:
-                        file.faces = self._find(pixels)
-                    self._set_frame(pixels, file.faces)
+                    self._set_frame(pixels, [])
+                    self._search_photo()
                 else:
                     self.reader = VideoReader(file.path)
                     self._show_video_frame()
-                    self._show_people()
             except Exception as error:
                 self.preview.message = f"{file.path.name} could not be opened.\n{error}"
             self.panel.show_look(file.layers, file.path.name)
         else:
             self.panel.show_look([Layer()], "")
         self._render()
+        self._show_people()
         self._update_state()
 
     @staticmethod
@@ -341,7 +386,12 @@ class MainWindow(QMainWindow):
     def _look_changed(self) -> None:
         if not self.file:
             return
+        if wants_body(self.file.layers) and not self.reader and self.frame is not None:
+            self._search_photo()
         self._show_status(self.file)
+        self._search_next()
+        self._show_people()
+        self._update_state(info=False)
         if self.player:
             self.player.layers = copy_look(self.file.layers)
         else:
@@ -354,15 +404,38 @@ class MainWindow(QMainWindow):
             if file is not self.file:
                 file.layers = copy_look(self.file.layers)
                 self._show_status(file)
+        self._search_next()
         self._say(f"All {len(self.media)} files now use this look. You can still change each one.")
 
     # --- faces ---
 
-    def _find(self, pixels) -> list[Face]:
-        if self.reader and self.file.analysis:
+    def _search_photo(self) -> None:
+        """Find what is still missing for the open photo's look."""
+        file = self.file
+        before = file.faces
+        if file.faces is None:
+            file.faces = self._numbered(FaceDetector(file.threshold).detect_photo(self.frame), [])
+        if wants_body(file.layers) and not file.body_done:
+            parts = BodyDetector(file.threshold).detect_photo(self.frame)
+            file.faces = file.faces + self._numbered(parts, file.faces)
+            file.body_done = True
+        if file.faces is not before:
+            file.undo.clear()
+            for face in file.faces:
+                file.thumbs.setdefault(face.person, make_thumb(self.frame, face))
+        self.faces = file.faces
+
+    @staticmethod
+    def _numbered(new: list[Face], taken: list[Face]) -> list[Face]:
+        start = max((face.person for face in taken), default=0) + 1
+        return [replace(face, person=start + i) for i, face in enumerate(new)]
+
+    def _find_in_frame(self, pixels) -> list[Face]:
+        """Faces in the video frame on screen."""
+        if self.file.analysis:
             return self.file.analysis.faces_at(self.time)
         self.detector.threshold = self.file.threshold
-        return self.detector.detect_video(pixels) if self.reader else self.detector.detect_photo(pixels)
+        return self._numbered(self.detector.detect_video(pixels), [])
 
     def _sensitivity_changed(self, value: int) -> None:
         if self.file:
@@ -371,41 +444,179 @@ class MainWindow(QMainWindow):
             self.detect_timer.start()
 
     def _detect_again(self) -> None:
-        if self.frame is None or not self.file:
+        file = self.file
+        if self.frame is None or not file:
             return
         if self.reader:
-            if self.searcher and self.searcher.path == self.file.path:
-                self._stop_search()
+            self._stop_search(file.path)
             self._stop_follow()
-            self.file.outdated = self.file.analysis or self.file.outdated
-            self.file.analysis, self.file.problem = None, ""
-            self._show_status(self.file)
+            file.outdated = file.analysis or file.outdated
+            file.analysis, file.problem = None, ""
+            file.undo.clear()
+            self.faces = self._find_in_frame(self.frame)
+            self._show_status(file)
             self._search_next()
-            self._show_people()
-            self._update_state(info=False)
-        new = self._find(self.frame)
-        if not self.reader:
-            # Keep boxes drawn by hand and faces the user chose to leave visible.
-            drawn = [f for f in self.faces if f.manual]
-            skipped = [f for f in self.faces if not f.enabled and not f.manual]
-            new = [f for f in new if not any(old.contains(*f.centre) for old in skipped)]
-            new = self.file.faces = new + skipped + drawn
-        self.faces = new
+        else:
+            # Keep everything the user changed by hand.
+            kept = [f for f in self.faces if f.manual or not f.enabled or f.adjust]
+            file.faces, file.body_done, file.thumbs = None, False, {}
+            self._search_photo()
+            new = [f for f in file.faces if not any(same_face(f, old) for old in kept)]
+            file.faces = self.faces = kept + self._numbered(new, kept)
+            file.thumbs = {f.person: make_thumb(self.frame, f) for f in file.faces}
+        self.preview.select(-1)
+        self._faces_changed()
+        self._update_state(info=False)
+
+    # --- changes by hand ---
+
+    def _remember(self) -> None:
+        """Keep the present state, so Undo can come back to it."""
+        file = self.file
+        file.undo.append(file.analysis.state() if self.reader else list(file.faces))
+        del file.undo[:-100]
+        self._update_tools()
+
+    def _undo(self) -> None:
+        file = self.file
+        if not file or not file.undo or self.follower:
+            return
+        state = file.undo.pop()
+        if self.reader:
+            file.analysis.restore(state)
+        else:
+            file.faces = state
+        self._faces_changed()
+
+    def _faces_changed(self) -> None:
+        """Show the result of any change to who is covered, or where."""
+        if self.reader:
+            if self.file.analysis and not self.player:
+                self.faces = self.file.analysis.faces_at(self.time)
+        else:
+            self.faces = self.file.faces
         self._render()
+        self._show_people()
+        self._update_info()
+        self._update_tools()
+
+    def _change_face(self, person: int, **changes) -> None:
+        """Photos: replace one face, so earlier states stay as they were."""
+        self.file.faces = [replace(f, **changes) if f.person == person else f for f in self.file.faces]
+
+    def _can_edit(self) -> bool:
+        return self.frame is not None and (self.reader is None or self.file.analysis is not None)
+
+    def _toggle_person(self, person: int) -> None:
+        if not self._can_edit():
+            return
+        self._remember()
+        if self.reader:
+            analysis = self.file.analysis
+            if next(p for p in analysis.people if p.number == person).drawn:
+                analysis.remove(person)
+            else:
+                analysis.visible = analysis.visible ^ {person}
+        else:
+            face = next(f for f in self.file.faces if f.person == person)
+            if face.manual:
+                self.file.faces = [f for f in self.file.faces if f.person != person]
+            else:
+                self._change_face(person, enabled=not face.enabled)
+        self._faces_changed()
+
+    def _cover_everyone(self, cover: bool) -> None:
+        if not self._can_edit():
+            return
+        self._remember()
+        if self.reader:
+            people = [p.number for p in self.file.analysis.people if not p.drawn]
+            self.file.analysis.visible = frozenset() if cover else frozenset(people)
+        else:
+            self.file.faces = [replace(f, enabled=cover or f.manual) for f in self.file.faces]
+        self._faces_changed()
+
+    def _nudge(self, person: int, region: str, nudge: Nudge) -> None:
+        if self.reader:
+            self.file.analysis.set_nudge(person, region, self.time, nudge)
+            self.faces = self.file.analysis.faces_at(self.time)
+        else:
+            face = next(f for f in self.file.faces if f.person == person)
+            self._change_face(person, adjust={**face.adjust, region: nudge})
+            self.faces = self.file.faces
+        self._update_tools()
+        if not self.render_timer.isActive():
+            self.render_timer.start()
+
+    def _reset_box(self) -> None:
+        person = self.preview.selected
+        self._remember()
+        if self.reader:
+            self.file.analysis.clear_nudges(person)
+        else:
+            self._change_face(person, adjust={})
+        self._faces_changed()
+
+    # --- the row of faces ---
+
+    def _select(self, person: int) -> None:
+        """Clicked in the picture."""
+        self.people.select(person)
+        self._update_tools()
         self._update_info()
 
-    def _toggle_face(self, index: int) -> None:
-        face = self.faces[index]
-        if self.reader:
-            if self.file.analysis and face.person >= 0:
-                self._toggle_person(face.person)
-            return
-        if face.manual:
-            del self.faces[index]
-        else:
-            face.enabled = not face.enabled
-        self._render()
+    def _pick(self, person: int) -> None:
+        """Clicked in the row. In a video, go to a moment that shows them."""
+        if self.preview.selected == person:
+            person = -1
+        self.preview.select(person)
+        self.people.select(person)
+        if self.reader and person >= 0 and not self.player:
+            analysis = self.file.analysis
+            found = next(p for p in analysis.people if p.number == person)
+            if analysis.index_at(self.time) not in found.faces:
+                self._quietly(self.timeline, round(analysis.times[found.best] / self.reader.duration * 1000))
+                self._show_video_frame()
+        self._update_tools()
         self._update_info()
+
+    def _wanted(self, kind: str) -> bool:
+        """Is this kind covered by any layer? If not, there is no use listing it."""
+        return kind == "face" or wants_body(self.file.layers)
+
+    def _show_people(self) -> None:
+        file = self.file
+        self.people.setVisible(self.frame is not None)
+        if self.frame is None:
+            return
+        searcher = self.searchers.get(file.path)
+        percent = f"{int(searcher.part * 100)}%" if searcher else ""
+        if not self.reader:
+            cards = [
+                Card(f.person, _name(f.kind, f.person, f.manual), file.thumbs.get(f.person), f.enabled, f.manual)
+                for f in file.faces if self._wanted(f.kind)
+            ]
+            self.people.show_cards(cards, self.preview.selected)
+        elif file.analysis:
+            analysis = file.analysis
+            cards = []
+            for p in analysis.people:
+                if self._wanted(p.kind):
+                    name = _name(p.kind, p.number, p.drawn)
+                    start, end = (_clock(analysis.times[i]) for i in (p.first, p.last))
+                    cards.append(Card(
+                        p.number, name, p.thumb, p.number not in analysis.visible, p.drawn, f"{name}, {start} to {end}"
+                    ))
+            note = ""
+            if not file.searched:
+                note = f"The search stopped: {file.problem}" if file.problem else f"Looking for 18+ parts... {percent}"
+            self.people.show_cards(cards, self.preview.selected, note)
+        elif file.problem:
+            self.people.show_text(f"The search stopped: {file.problem}")
+        elif searcher:
+            self.people.show_text(f"Searching... {percent}  You can work on other files meanwhile.")
+        else:
+            self.people.show_text("Waiting to be searched. You can work on other files meanwhile.")
 
     def _set_drawing(self, on: bool) -> None:
         if on and self.player:
@@ -419,31 +630,52 @@ class MainWindow(QMainWindow):
         if self.reader:
             self._follow(box)
             return
-        self.faces.append(Face.from_box(*box))
-        self._render()
-        self._update_info()
+        self._remember()
+        face = replace(Face.from_box(*box), kind=self._draw_kind())
+        face = self._numbered([face], self.file.faces)[0]
+        self.file.thumbs[face.person] = make_thumb(self.frame, face)
+        self.file.faces = self.file.faces + [face]
+        self.preview.select(face.person)
+        self._faces_changed()
+
+    def _draw_kind(self) -> str:
+        return self.draw_kind.currentData() if wants_body(self.file.layers) else "face"
 
     # --- people in videos ---
 
-    def _search_next(self) -> None:
-        """Search the videos one after another, the open one first."""
-        if self.searcher or self.worker:
-            return
-        waiting = [file for file in self.media if file.needs_search]
-        if not waiting:
-            return
-        file = self.file if self.file in waiting else waiting[0]
-        self.searcher = AnalysisWorker(file.path, file.threshold, file.outdated)
-        self.searcher.progress.connect(self._on_search_progress)
-        self.searcher.ready.connect(self._on_search_done)
-        self.searcher.failed.connect(self._on_search_failed)
-        self._show_status(file)
-        self.searcher.start(QThread.Priority.LowPriority)  # playback comes first
+    def _at_once_changed(self, _index: int) -> None:
+        self.settings.setValue("at_once", self.at_once.currentText())
+        self._search_next()
 
-    def _stop_search(self) -> None:
-        searcher, self.searcher = self.searcher, None
+    def _search_next(self) -> None:
+        """Start as many searches as allowed, the open video first."""
+        if self.worker:
+            return
+        waiting = [file for file in self.media if file.needs_search and file.path not in self.searchers]
+        waiting.sort(key=lambda file: file is not self.file)
+        for file in waiting[: max(0, self.at_once.currentData() - len(self.searchers))]:
+            searcher = self.searchers[file.path] = AnalysisWorker(
+                file.path, file.threshold, file.analysis is None,
+                wants_body(file.layers) and not (file.analysis and file.analysis.has_body),
+            )
+            searcher.progress.connect(self._on_search_progress)
+            searcher.ready.connect(self._on_search_done)
+            searcher.failed.connect(self._on_search_failed)
+            self._show_status(file)
+            searcher.start(QThread.Priority.LowPriority)  # playback comes first
+
+    def _stop_search(self, path: Path) -> None:
+        searcher = self.searchers.pop(path, None)
         if searcher:
             searcher.stop()
+
+    def _finished_search(self) -> AnalysisWorker | None:
+        """The search that sent this signal, unless it was stopped meanwhile."""
+        searcher = self.sender()
+        if self.searchers.get(searcher.path) is not searcher:
+            return None
+        searcher.wait()
+        return self.searchers.pop(searcher.path)
 
     def _stop_follow(self) -> None:
         follower, self.follower = self.follower, None
@@ -454,93 +686,56 @@ class MainWindow(QMainWindow):
         return next((file for file in self.media if file.path == path), None)
 
     def _show_status(self, file: MediaFile) -> None:
-        busy = self.searcher and self.searcher.path == file.path
+        searcher = self.searchers.get(file.path)
         self.files.item(self.media.index(file)).setText(
-            file.summary(int(self.searcher.part * 100) if busy else None)
+            file.summary(int(searcher.part * 100) if searcher else None)
         )
-        if file is self.file and not file.analysis:
+        if file is self.file and self.reader and not file.searched:
             self._show_people()
 
-    def _show_people(self) -> None:
-        if not self.reader:
-            return
-        file = self.file
-        if file.analysis:
-            self.people.show_people(file.analysis)
-        elif file.problem:
-            self.people.show_people(None, f"The search stopped: {file.problem}")
-        elif self.searcher and self.searcher.path == file.path:
-            percent = int(self.searcher.part * 100)
-            self.people.show_people(None, f"Finding people... {percent}%  You can work on other files meanwhile.")
-        else:
-            self.people.show_people(None, "Waiting to be searched. You can work on other files meanwhile.")
-
     def _on_search_progress(self, _percent: int) -> None:
-        file = self.sender() is self.searcher and self._file_for(self.searcher.path)
-        if file:
+        searcher = self.sender()
+        file = self._file_for(searcher.path)
+        if file and self.searchers.get(searcher.path) is searcher:
             self._show_status(file)
 
     def _on_search_failed(self, text: str) -> None:
-        if self.sender() is not self.searcher:
+        searcher = self._finished_search()
+        if not searcher:
             return
-        file = self._file_for(self.searcher.path)
-        self.searcher.wait()
-        self.searcher = None
+        file = self._file_for(searcher.path)
         if file:
             file.problem = text
             self._show_status(file)
         self._search_next()
 
-    def _on_search_done(self, analysis: Analysis) -> None:
-        if self.sender() is not self.searcher:
+    def _on_search_done(self, found) -> None:
+        searcher = self._finished_search()
+        if not searcher:
             return
-        path = self.searcher.path
-        self.searcher.wait()
-        self.searcher = None
-        self._keep_analysis(path, analysis)
+        self._keep_analysis(searcher.path, found)
         self._search_next()
-        if not self.searcher and not self.isActiveWindow():
+        if not self.searchers and not self.isActiveWindow():
             QApplication.alert(self)  # flash the taskbar button
 
-    def _keep_analysis(self, path: Path, analysis: Analysis) -> None:
+    def _keep_analysis(self, path: Path, found) -> None:
         file = self._file_for(path)
-        if not file:
+        if not file or (file.analysis is None and found[0] is None):
             return
-        file.analysis, file.outdated = analysis, None
+        if found[0]:
+            file.undo.clear()  # those changes belong to the earlier search
+        file.analysis = join(file.analysis, found, file.outdated)
+        if file.searched:
+            file.outdated = None
         self._show_status(file)
         if file is self.file:
             if self.player:
-                self.player.faces_at = analysis.faces_at
-            self._people_changed(rebuild=True)
+                self.player.faces_at = file.analysis.faces_at
+            self._faces_changed()
             self._update_state()
 
-    def _people_changed(self, rebuild: bool = False) -> None:
-        if rebuild:
-            self.people.show_people(self.file.analysis)
-        else:
-            self.people.refresh(self.file.analysis)
-        if not self.player:
-            self.faces = self.file.analysis.faces_at(self.time)
-            self._render()
-            self._update_info()
-
-    def _toggle_person(self, number: int) -> None:
-        analysis = self.file.analysis
-        person = next(p for p in analysis.people if p.number == number)
-        if person.drawn:  # like in photos, clicking a drawn box takes it away
-            analysis.remove(number)
-            self._people_changed(rebuild=True)
-            return
-        analysis.visible = analysis.visible ^ {number}
-        self._people_changed()
-
-    def _cover_everyone(self, cover: bool) -> None:
-        analysis = self.file.analysis
-        analysis.visible = frozenset() if cover else frozenset(p.number for p in analysis.people if not p.drawn)
-        self._people_changed()
-
     def _follow(self, box) -> None:
-        self.follower = FollowWorker(self.file.path, self.file.analysis, self.time, box)
+        self.follower = FollowWorker(self.file.path, self.file.analysis, self.time, box, self._draw_kind())
         self.follower.ready.connect(self._on_followed)
         self.follower.failed.connect(self._on_follow_failed)
         self._update_state(info=False)
@@ -559,8 +754,10 @@ class MainWindow(QMainWindow):
         self.follower.wait()
         self.follower = None
         analysis = self.file.analysis
+        self._remember()
         person = analysis.add_drawn(faces, thumb)
-        self._people_changed(rebuild=True)
+        self.preview.select(person.number)
+        self._faces_changed()
         self._update_state(info=False)
         start, end = _clock(analysis.times[person.first]), _clock(analysis.times[person.last])
         self._say(f"The box is followed from {start} to {end}. Check it with Play, and draw again where it stops.")
@@ -605,7 +802,7 @@ class MainWindow(QMainWindow):
             self._say(f"This part of the video could not be read: {error}", warn=True)
             return
         self.time = self.reader.position  # the exact frame that is shown
-        self._set_frame(pixels, self._find(pixels))
+        self._set_frame(pixels, self._find_in_frame(pixels))
         self._show_clock()
         self._render()
         self._update_info()
@@ -635,11 +832,11 @@ class MainWindow(QMainWindow):
         self._say("Playing the preview without sound. The export keeps the sound.")
         self.player.start()
 
-    def _on_play_frame(self, picture, time: float, _faces: int) -> None:
+    def _on_play_frame(self, picture, time: float, faces: list) -> None:
         if self.sender() is not self.player:
             return
         self.time = time
-        self.preview.set_frame(picture, [], False)
+        self.preview.set_frame(picture, faces, [], False)
         if self.reader.duration:
             self._quietly(self.timeline, round(time / self.reader.duration * 1000))
         self._show_clock()
@@ -678,10 +875,22 @@ class MainWindow(QMainWindow):
             except (OSError, ValueError) as error:
                 self._say(str(error), warn=True)
                 moving = False
-        editable = self.reader is None or bool(self.file.analysis)
-        self.preview.set_frame(picture, faces, picture is not None and editable)
+        faces = [f for f in faces if self._wanted(f.kind)] if self.file else []
+        self.preview.set_frame(picture, faces, self._covers(faces), self._can_edit())
         if moving != self.glitch_timer.isActive():
             self.glitch_timer.start() if moving else self.glitch_timer.stop()
+
+    def _covers(self, faces: list[Face]) -> list[Cover]:
+        """Outlines of what is drawn, for dragging. Layers on one spot share one."""
+        covers = []
+        for face in faces:
+            seen = set()
+            for layer in self.file.layers:
+                if face.enabled and layer_covers(layer, face) and layer.region not in seen:
+                    seen.add(layer.region)
+                    nudge = face.adjust.get(layer.region, Nudge())
+                    covers += [Cover(face.person, layer.region, a, nudge) for a in region_areas(face, layer)]
+        return covers
 
     def _say(self, text: str, warn: bool = False) -> None:
         self.info.setText(text)
@@ -693,22 +902,39 @@ class MainWindow(QMainWindow):
         if self.frame is None:
             self._say("Everything stays on this PC. Your originals are never changed.")
             return
-        active = sum(face.enabled for face in self.faces)
-        found = f"{active} face{'' if active == 1 else 's'} covered"
+        active = sum(face.enabled and self._wanted(face.kind) for face in self.faces)
+        where = " in this frame" if self.reader else ""
         if self.preview.drawing:
-            self._say("Drag a box over the missed face.")
+            self._say("Drag a box over what was missed.")
+        elif self.preview.selected >= 0 and self._can_edit():
+            text = "Drag the cover to move it, a square to resize it, or the round handle to turn it."
+            if self.reader:
+                text += " The change follows the person. Change it again at another moment to blend between the two."
+            self._say(text)
         elif self.reader:
-            self._say(f"{found} in this frame. Press Play to check the whole video before you share it.",
+            self._say(f"{active} covered{where}. Press Play to check the whole video before you share it.",
                       warn=not active)
         else:
-            self._say(f"{found}. Click a face to leave it visible, or draw a box over one that was missed.",
+            self._say(f"{active} covered. Click a face to adjust its cover, or double-click to uncover it.",
                       warn=not active)
+
+    def _update_tools(self) -> None:
+        file, person = self.file, self.preview.selected
+        editable = bool(file) and self._can_edit() and self.follower is None
+        self.undo_button.setEnabled(editable and bool(file.undo))
+        changed = False
+        if editable and person >= 0:
+            changed = person in file.analysis.adjust if self.reader else any(
+                f.person == person and f.adjust for f in file.faces
+            )
+        self.reset_button.setEnabled(changed)
+        self.draw_kind.setVisible(bool(file) and wants_body(file.layers))
 
     def _update_state(self, info: bool = True) -> None:
         busy = self.worker is not None
         self.video_row.setVisible(self.reader is not None)
         self.play_button.setEnabled(not busy)
-        self.people.setVisible(self.reader is not None)
+        self._update_tools()
         searched = self.reader is None or (self.file.analysis is not None and self.follower is None)
         self.draw_button.setEnabled(self.frame is not None and searched)
         self.original.setEnabled(self.frame is not None)
@@ -796,9 +1022,9 @@ class MainWindow(QMainWindow):
         self.settings.setValue("export_folder", str(self.export_folder))
         jobs = [
             Job(f.path, copy_look(f.layers), f.threshold, self._suffix(f),
-                None if f.faces is None else [face.scaled(1) for face in f.faces],
-                f.analysis and replace(f.analysis), f.outdated,
-                self.searcher if self.searcher and self.searcher.path == f.path else None)
+                f.faces,
+                f.body_done, f.analysis and replace(f.analysis), f.outdated,
+                self.searchers.get(f.path))
             for f in files
         ]
         self.worker = ExportWorker(jobs, target, mode, self.quality.currentData())
@@ -838,7 +1064,10 @@ class MainWindow(QMainWindow):
         if self.worker:
             self.worker.requestInterruption()
             self.worker.wait()
-        self._stop_search()
+        for searcher in self.searchers.values():
+            searcher.requestInterruption()
+        for path in list(self.searchers):
+            self._stop_search(path)
         if self.reader:
             self.reader.close()
         event.accept()
@@ -846,3 +1075,9 @@ class MainWindow(QMainWindow):
 
 def _clock(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def _name(kind: str, number: int, drawn: bool) -> str:
+    if kind == "face":
+        return "Drawn" if drawn else f"Face {number}"
+    return PARTS[kind]
