@@ -1,4 +1,5 @@
 """Tests use drawn shapes and made-up boxes, so no real people are in the repo."""
+import zipfile
 from fractions import Fraction
 
 import av
@@ -6,12 +7,14 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from faceveil.detector import Face, FaceDetector, HoldFilter, merge
+from faceveil.detector import Face, FaceDetector, HoldFilter, drop_unconfirmed, merge
 from faceveil.effects import (
     EFFECTS, MEDIUM, NONE, REGIONS, STRONG, WEAK, Layer, apply_layers, emoji_names, privacy_level,
     region_areas,
 )
-from faceveil.media import export_video, load_image, output_path, save_image
+from faceveil.media import (
+    export_photo, export_suffix, export_video, load_image, make_zip, output_path, save_image,
+)
 
 
 class FakeDetector:
@@ -20,7 +23,7 @@ class FakeDetector:
     def __init__(self, face, miss=()):
         self.face, self.miss, self.calls = face, set(miss), 0
 
-    def detect(self, _frame, *_):
+    def detect_video(self, _frame):
         self.calls += 1
         return [] if self.calls - 1 in self.miss else [self.face]
 
@@ -147,13 +150,22 @@ def test_emoji_are_bundled():
 
 
 def test_detector_loads_and_blank_picture_has_no_faces():
-    assert FaceDetector().detect(np.zeros((300, 400, 3), np.uint8)) == []
+    assert FaceDetector().detect_photo(np.zeros((300, 400, 3), np.uint8)) == []
 
 
 def test_merge_keeps_the_most_confident():
     a, b = Face.from_box(10, 10, 50, 50), Face.from_box(12, 12, 50, 50)
     a.score, b.score = 0.7, 0.9
     assert merge([a, b]) == [b]
+
+
+def test_large_unsure_match_needs_a_second_opinion():
+    zoomed, small = Face.from_box(100, 100, 200, 250), Face.from_box(105, 105, 190, 240)
+    zoomed.score, zoomed.seen, small.score, small.seen = 0.7, 200, 0.7, 75
+    assert drop_unconfirmed([zoomed]) == []
+    assert drop_unconfirmed([zoomed, small]) == [zoomed, small]
+    zoomed.score = 0.95
+    assert drop_unconfirmed([zoomed]) == [zoomed]
 
 
 def test_hold_covers_short_dropouts_then_lets_go(face):
@@ -190,10 +202,10 @@ def test_transparency_is_kept(tmp_path):
 
 
 def test_output_never_reuses_a_name(tmp_path):
-    first = output_path("a/clip.mov", tmp_path)
+    first = output_path("a/clip.mov", tmp_path, ".mp4")
     assert first.name == "clip_censored.mp4"
     first.touch()
-    assert output_path("a/clip.mov", tmp_path).name == "clip_censored_2.mp4"
+    assert output_path("a/clip.mov", tmp_path, ".mp4").name == "clip_censored_2.mp4"
 
 
 # --- videos ---
@@ -221,12 +233,12 @@ def test_video_export(tmp_path, face, name, audio):
     assert not list(tmp_path.glob("*.partial*"))
 
 
-def test_odd_size_and_failure_leave_no_file(tmp_path, face):
+def test_failure_leave_no_file(tmp_path, face):
     source = tmp_path / "in.mp4"
     make_video(source)
 
     class Broken:
-        def detect(self, *_):
+        def detect_video(self, *_):
             raise RuntimeError("model crashed")
 
     with pytest.raises(RuntimeError):
@@ -239,3 +251,88 @@ def test_never_overwrites_the_original(tmp_path, face):
     make_video(source)
     with pytest.raises(ValueError):
         export_video(source, source, [Layer()], FakeDetector(face))
+
+
+def test_mov_and_gif_and_sizes(tmp_path, face):
+    source = tmp_path / "in.mp4"
+    make_video(source, frames=25, size=(640, 480))
+    export_video(source, tmp_path / "a.mov", [Layer(effect="cover")], FakeDetector(face), 360)
+    with av.open(str(tmp_path / "a.mov")) as result:
+        stream = result.streams.video[0].codec_context
+        assert (stream.width, stream.height) == (480, 360) and result.streams.audio
+    export_video(source, tmp_path / "small.mp4", [Layer()], FakeDetector(face), 1080)
+    with av.open(str(tmp_path / "small.mp4")) as result:
+        assert result.streams.video[0].codec_context.height == 480, "never enlarge"
+    counts = export_video(source, tmp_path / "a.gif", [Layer(effect="cover")], FakeDetector(face), 360)
+    assert counts[0] == pytest.approx(15, abs=1)
+    with Image.open(tmp_path / "a.gif") as result:
+        assert result.size == (480, 360) and result.n_frames >= 14
+        assert max(result.convert("RGB").getpixel((112, 82))) < 25
+
+
+def test_photo_formats_and_moving_glitch(tmp_path, frame, face):
+    glitch, frozen = [Layer(effect="glitch")], [Layer(effect="glitch", moving=0)]
+    assert export_suffix("a.jpg", glitch, ".mov", ".png") == ".gif"
+    assert export_suffix("a.jpg", frozen, ".mov", ".png") == ".png"
+    assert export_suffix("a.mkv", glitch, ".mov", ".png") == ".mov"
+    export_photo(tmp_path / "a.gif", frame, None, [face], glitch)
+    with Image.open(tmp_path / "a.gif") as result:
+        assert result.n_frames == 24 and result.info.get("loop") == 0
+        one = np.asarray(result.convert("RGB"))
+        result.seek(5)
+        assert (np.asarray(result.convert("RGB")) != one).any()
+    for kind, name in ((".png", "PNG"), (".jpeg", "JPEG"), (".jpg", "JPEG")):
+        export_photo(tmp_path / f"b{kind}", frame, None, [face], [Layer()])
+        with Image.open(tmp_path / f"b{kind}") as result:
+            assert result.format == name
+
+
+def test_zip_holds_every_file(tmp_path):
+    files = [tmp_path / "a.png", tmp_path / "b.mp4"]
+    for file in files:
+        file.write_bytes(b"data")
+    make_zip(files, tmp_path / "all.zip")
+    assert zipfile.ZipFile(tmp_path / "all.zip").namelist() == ["a.png", "b.mp4"]
+
+
+# --- shape and tilt of bars ---
+
+
+def turned(face, degrees):
+    a = np.radians(degrees)
+    spin = np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]])
+    face.points = ((face.points - face.centre) @ spin + face.centre).astype(np.float32)
+    face.turn = a
+    return face
+
+
+def test_bars_are_wide_and_thin(face):
+    for region in ("eyes", "mouth"):
+        bar = region_areas(face, Layer(region=region, effect="cover"))[0]
+        assert bar.w > 3 * bar.h
+
+
+@pytest.mark.parametrize("degrees", [-150, -90, -40, 0, 25, 90, 170])
+def test_bars_follow_the_tilt(face, degrees):
+    face = turned(face, degrees)
+    for region in ("eyes", "mouth"):
+        bar = region_areas(face, Layer(region=region, effect="cover"))[0]
+        assert np.degrees(bar.angle) == pytest.approx(degrees, abs=1)
+
+
+def test_mouth_bar_uses_the_mouth_not_the_eyes(face):
+    face.points[4][1] += 8  # crooked mouth
+    mouth = region_areas(face, Layer(region="mouth", effect="cover"))[0]
+    eyes = region_areas(face, Layer(region="eyes", effect="cover"))[0]
+    assert mouth.angle > 0.15 and eyes.angle == pytest.approx(0)
+
+
+def test_own_image_is_cut_to_a_square(tmp_path, frame, face):
+    path = tmp_path / "wide.png"
+    Image.new("RGB", (300, 100), "lime").save(path)
+    from faceveil.effects import load_picture
+
+    assert load_picture(path).shape == (100, 100, 4)
+    layer = Layer(effect="image", image_path=str(path))
+    assert apply_layers(frame, [face], [layer])[110, 150].tolist() == [0, 255, 0]
+    assert privacy_level([layer]) == STRONG
