@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
-    QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
+    QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
     QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QSlider, QToolButton, QVBoxLayout,
     QWidget,
 )
@@ -38,6 +38,10 @@ ADVICE = {
 }
 
 
+def copy_look(layers: list[Layer]) -> list[Layer]:
+    return [Layer(**layer.to_dict()) for layer in layers]
+
+
 def presets_file() -> Path:
     folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
     return Path(folder) / "presets.json"
@@ -45,6 +49,7 @@ def presets_file() -> Path:
 
 class LayerPanel(QFrame):
     changed = Signal()
+    use_everywhere = Signal()
 
     def __init__(self):
         super().__init__()
@@ -65,7 +70,10 @@ class LayerPanel(QFrame):
         save.clicked.connect(self._save_preset)
         row.addWidget(self.preset_box, 1)
         row.addWidget(save)
-        root.addLayout(self._titled("Presets", row))
+        self.title = self._heading("")
+        self.title.setToolTip("Each file keeps its own look")
+        root.addWidget(self.title)
+        root.addLayout(row)
         self._fill_presets()
 
         self.list = QListWidget()
@@ -97,8 +105,19 @@ class LayerPanel(QFrame):
         self.advice = QLabel()
         self.advice.setObjectName("hint")
         self.advice.setWordWrap(True)
+        everywhere = QPushButton("Use this look for all files")
+        everywhere.clicked.connect(self.use_everywhere)
+        root.addWidget(everywhere)
         root.addWidget(self.badge)
         root.addWidget(self.advice)
+        self.show_look(self.layers, "")
+
+    def show_look(self, layers: list[Layer], name: str) -> None:
+        """Show one file's look. Edits change `layers` in place."""
+        self.layers = layers
+        self.title.setText(self.title.fontMetrics().elidedText(
+            f"Look for {name}" if name else "Look", Qt.TextElideMode.ElideMiddle, 300))
+        self.preset_box.setCurrentIndex(0)
         self._refresh_list(0)
 
     # --- small helpers ---
@@ -108,13 +127,6 @@ class LayerPanel(QFrame):
         label = QLabel(text)
         label.setObjectName("heading")
         return label
-
-    def _titled(self, text: str, content) -> QVBoxLayout:
-        box = QVBoxLayout()
-        box.setSpacing(4)
-        box.addWidget(self._heading(text))
-        box.addLayout(content)
-        return box
 
     @property
     def current(self) -> Layer | None:
@@ -188,13 +200,20 @@ class LayerPanel(QFrame):
         row.addWidget(value)
         form.addRow(label, row)
 
-    def _choice(self, form, label, key, options: dict, rebuild=False) -> None:
+    def _choice(self, form, label, key, options: dict, rebuild=False, after=None) -> None:
         box = QComboBox()
         box.setAccessibleName(label)
         for value, name in options.items():
             box.addItem(name, value)
         box.setCurrentIndex(max(0, box.findData(getattr(self.current, key))))
-        box.activated.connect(lambda i: self._set(key, box.itemData(i), rebuild))
+
+        def pick(index):
+            value = box.itemData(index)  # read first, a rebuild deletes the box
+            self._set(key, value, rebuild)
+            if after:
+                after()
+
+        box.activated.connect(pick)
         form.addRow(label, box)
 
     def _color(self, form, label, key) -> None:
@@ -231,7 +250,7 @@ class LayerPanel(QFrame):
 
     def _build_form(self, form: QFormLayout, layer: Layer) -> None:
         self._choice(form, "Cover", "region", REGIONS, rebuild=True)
-        self._choice(form, "Style", "effect", EFFECTS, rebuild=True)
+        self._choice(form, "Style", "effect", EFFECTS, rebuild=True, after=self._style_chosen)
         effect = layer.effect
 
         if effect == "mosaic":
@@ -255,13 +274,21 @@ class LayerPanel(QFrame):
             self._slider(form, "Strength", "strength", 5, 100)
             self._slider(form, "Slice size", "slice_size", 5, 60)
             self._slider(form, "Colour split", "color_split", 0, 100)
-            self._slider(form, "Speed", "speed", 1, 30, "/s", "Changes per second in videos")
+            self._slider(form, "Speed", "speed", 1, 30, "/s", "Changes per second")
+            moving = QCheckBox("Moving (photos are saved as GIF)")
+            moving.setChecked(bool(layer.moving))
+            moving.toggled.connect(lambda on: self._set("moving", int(on)))
+            form.addRow(moving)
         elif effect == "emoji":
             self._emoji(form)
         elif effect == "image":
-            button = QPushButton(Path(layer.image_path).name or "Choose image...")
+            button = QPushButton(Path(layer.image_path).name if layer.image_path else "Upload image...")
             button.clicked.connect(self._pick_image)
-            form.addRow("Image", button)
+            form.addRow("Your image", button)
+            note = QLabel("Always square (1:1). Other shapes are cut from the middle.")
+            note.setObjectName("hint")
+            note.setWordWrap(True)
+            form.addRow(note)
         elif effect == "blur":
             self._slider(form, "Strength", "blur", 10, 100)
 
@@ -285,13 +312,19 @@ class LayerPanel(QFrame):
         box.activated.connect(lambda i: self._set("emoji", box.itemData(i)))
         form.addRow("Emoji", box)
 
+    def _style_chosen(self) -> None:
+        if self.current.effect == "image" and not self.current.image_path:
+            self._pick_image()
+
     def _pick_image(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Choose image", "", "Images (*.png *.jpg *.jpeg *.webp)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Upload a cover image", "", "Images (*.png *.jpg *.jpeg *.webp)"
+        )
         if not path:
             return
         try:
             load_picture(path)
-        except OSError:
+        except (OSError, ValueError):
             QMessageBox.warning(self, "FaceVeil", "That image could not be opened.")
             return
         self._set("image_path", path, rebuild=True)
@@ -314,7 +347,7 @@ class LayerPanel(QFrame):
         name = self.preset_box.itemText(index)
         layers = self.saved.get(name) or BUILT_IN.get(name)
         if layers:
-            self.layers = [Layer(**layer.to_dict()) for layer in layers]
+            self.layers[:] = copy_look(layers)
             self._refresh_list(0)
 
     def _save_preset(self) -> None:
@@ -325,7 +358,7 @@ class LayerPanel(QFrame):
         if name in BUILT_IN:
             QMessageBox.information(self, "FaceVeil", "That name is used by a built-in preset. Try another.")
             return
-        self.saved[name] = [Layer(**layer.to_dict()) for layer in self.layers]
+        self.saved[name] = copy_look(self.layers)
         path = presets_file()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

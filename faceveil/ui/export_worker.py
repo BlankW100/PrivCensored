@@ -1,69 +1,89 @@
 """Runs exports in the background so the window stays responsive."""
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
 from ..detector import Face, FaceDetector
-from ..effects import Layer, apply_layers
-from ..media import Cancelled, export_video, is_image, load_image, output_path, save_image
+from ..effects import Layer
+from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path
 
 
 @dataclass
 class Job:
     source: Path
-    faces: list[Face] | None = None  # images the user has already checked
+    layers: list[Layer]
+    threshold: float
+    suffix: str
+    faces: list[Face] | None = None  # photos the user has already checked
 
 
 class ExportWorker(QThread):
-    progress = Signal(int, str)
-    finished_all = Signal(list, list, bool)  # saved paths, notes, cancelled
+    """`target` is a file for one job, a folder for several, or a .zip."""
 
-    def __init__(self, jobs: list[Job], layers: list[Layer], folder: Path, crf: int, threshold: float):
+    progress = Signal(int, str)
+    finished_all = Signal(int, list, bool)  # files saved, notes, cancelled
+
+    def __init__(self, jobs: list[Job], target: Path, mode: str, quality: int):
         super().__init__()
-        self.jobs, self.layers, self.folder = jobs, layers, folder
-        self.crf, self.threshold = crf, threshold
+        self.jobs, self.target, self.mode, self.quality = jobs, target, mode, quality
 
     def run(self) -> None:
-        saved, notes = [], []
-        stopped = False
+        notes: list[str] = []
+        saved: list[Path] = []
+        count, stopped = 0, False
         try:
-            detector = FaceDetector(self.threshold)
-            for number, job in enumerate(self.jobs):
-                name = job.source.name
-
-                def report(part: float, number=number, name=name):
-                    self.progress.emit(int((number + part) / len(self.jobs) * 100), name)
-
-                report(0)
-                try:
-                    target = output_path(job.source, self.folder)
-                    if is_image(job.source):
-                        pixels, alpha = load_image(job.source)
-                        faces = job.faces
-                        if faces is None:
-                            faces = detector.detect(pixels, FaceDetector.IMAGE_SIZES)
-                        save_image(target, apply_layers(pixels, faces, self.layers), alpha)
-                        if not any(face.enabled for face in faces):
-                            notes.append(f"{name}: no face was censored")
-                    else:
-                        _, with_faces = export_video(
-                            job.source, target, self.layers, detector, self.crf,
-                            report, self.isInterruptionRequested,
-                        )
-                        if not with_faces:
-                            notes.append(f"{name}: no faces were found")
-                    saved.append(target)
-                except Cancelled:
-                    raise
-                except Exception as error:  # one bad file must not stop the rest
-                    notes.append(f"{name}: failed, {error}")
-                if self.isInterruptionRequested():
-                    raise Cancelled()
+            if self.mode == "zip":
+                with tempfile.TemporaryDirectory(prefix="faceveil_") as folder:
+                    self._run_jobs(Path(folder), saved, notes)
+                    if saved:
+                        self.progress.emit(99, self.target.name)
+                        make_zip(saved, self.target)
+                        count = len(saved)
+            else:
+                self._run_jobs(self.target, saved, notes)
         except Cancelled:
             stopped = True
         except Exception as error:
             notes.append(f"Export stopped: {error}")
-        self.finished_all.emit(saved, notes, stopped)
+        if self.mode != "zip":
+            count = len(saved)
+        self.finished_all.emit(count, notes, stopped)
+
+    def _run_jobs(self, place: Path, saved: list[Path], notes: list[str]) -> None:
+        for number, job in enumerate(self.jobs):
+            name = job.source.name
+
+            def report(part: float, number=number, name=name):
+                self.progress.emit(int((number + part) / len(self.jobs) * 100), name)
+
+            if self.isInterruptionRequested():
+                raise Cancelled()
+            report(0)
+            target = place if self.mode == "file" else output_path(job.source, place, job.suffix)
+            try:
+                if target.resolve() == job.source.resolve():
+                    raise ValueError("choose another name, so the original is not replaced")
+                found = self._export(job, target, report)
+                if not found:
+                    notes.append(f"{name}: no face was censored, please check it")
+                saved.append(target)
+            except Cancelled:
+                raise
+            except Exception as error:  # one bad file must not stop the rest
+                notes.append(f"{name}: not saved, {error}")
+
+    def _export(self, job: Job, target: Path, report) -> bool:
+        detector = FaceDetector(job.threshold)
+        if is_image(job.source):
+            pixels, alpha = load_image(job.source)
+            faces = job.faces if job.faces is not None else detector.detect_photo(pixels)
+            export_photo(target, pixels, alpha, faces, job.layers)
+            return any(face.enabled for face in faces)
+        _, with_faces = export_video(
+            job.source, target, job.layers, detector, self.quality, report, self.isInterruptionRequested
+        )
+        return with_faces > 0
