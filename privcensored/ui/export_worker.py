@@ -11,6 +11,7 @@ from ..detector import Face, FaceDetector
 from ..effects import Layer
 from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path
 from ..tracking import Analysis, analyse
+from .track_workers import AnalysisWorker
 
 
 @dataclass
@@ -21,12 +22,15 @@ class Job:
     suffix: str
     faces: list[Face] | None = None  # photos the user has already checked
     analysis: Analysis | None = None  # videos already searched
+    earlier: Analysis | None = None  # choices to carry into a new search
+    searcher: AnalysisWorker | None = None  # this video's search, if running
 
 
 class ExportWorker(QThread):
     """`target` is a file for one job, a folder for several, or a .zip."""
 
     progress = Signal(int, str)
+    searched = Signal(object, object)  # path, analysis
     finished_all = Signal(int, list, bool)  # files saved, notes, cancelled
 
     def __init__(self, jobs: list[Job], target: Path, mode: str, quality: int):
@@ -88,9 +92,23 @@ class ExportWorker(QThread):
         analysis, share = job.analysis, 0.0
         if analysis is None:
             share = 0.5
-            analysis = analyse(job.source, detector, lambda p: report(p * share), self.isInterruptionRequested)
+            analysis = self._search(job, detector, lambda p: report(p * share))
         _, with_faces = export_video(
             job.source, target, job.layers, analysis.faces_at, self.quality,
             lambda p: report(share + p * (1 - share)), self.isInterruptionRequested,
         )
         return with_faces > 0
+
+    def _search(self, job: Job, detector: FaceDetector, report) -> Analysis:
+        if job.searcher:  # already under way, so wait for it
+            while not job.searcher.wait(100):
+                if self.isInterruptionRequested():
+                    raise Cancelled()
+                report(job.searcher.part)
+            if job.searcher.result:
+                return job.searcher.result
+        analysis = analyse(job.source, detector, report, self.isInterruptionRequested)
+        if job.earlier:
+            analysis.adopt(job.earlier)
+        self.searched.emit(job.source, analysis)
+        return analysis

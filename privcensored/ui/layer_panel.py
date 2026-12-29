@@ -18,6 +18,7 @@ from ..effects import (
 )
 from .theme import LEVEL_COLORS
 
+UPLOAD = "Upload own image..."
 BUILT_IN = {
     "Face mosaic": [Layer()],
     "Solid black cover": [Layer(effect="cover", corner=100)],
@@ -186,6 +187,26 @@ class LayerPanel(QFrame):
         else:
             self._notify()
 
+    def _style(self, form) -> None:
+        names = {key: UPLOAD if key == "image" and not self.current.image_path else name
+                 for key, name in EFFECTS.items()}
+        box = QComboBox()
+        box.setAccessibleName("Style")
+        for value, name in names.items():
+            box.addItem(name, value)
+        box.setCurrentIndex(box.findData(self.current.effect))
+
+        def pick(index):
+            value = box.itemData(index)
+            if value == "image" and not self.current.image_path:
+                if not self._upload():  # nothing chosen, so keep the old style
+                    box.setCurrentIndex(box.findData(self.current.effect))
+                return
+            self._set("effect", value, rebuild=True)
+
+        box.activated.connect(pick)
+        form.addRow("Style", box)
+
     def _slider(self, form, label, key, low, high, unit="%", tip="") -> None:
         layer = self.current
         slider = QSlider(Qt.Orientation.Horizontal)
@@ -207,7 +228,7 @@ class LayerPanel(QFrame):
         row.addWidget(value)
         form.addRow(label, row)
 
-    def _choice(self, form, label, key, options: dict, rebuild=False, after=None) -> None:
+    def _choice(self, form, label, key, options: dict, rebuild=False) -> None:
         box = QComboBox()
         box.setAccessibleName(label)
         for value, name in options.items():
@@ -217,8 +238,6 @@ class LayerPanel(QFrame):
         def pick(index):
             value = box.itemData(index)  # read first, a rebuild deletes the box
             self._set(key, value, rebuild)
-            if after:
-                after()
 
         box.activated.connect(pick)
         form.addRow(label, box)
@@ -257,7 +276,7 @@ class LayerPanel(QFrame):
 
     def _build_form(self, form: QFormLayout, layer: Layer) -> None:
         self._choice(form, "Cover", "region", REGIONS, rebuild=True)
-        self._choice(form, "Style", "effect", EFFECTS, rebuild=True, after=self._style_chosen)
+        self._style(form)
         effect = layer.effect
 
         if effect == "mosaic":
@@ -289,8 +308,9 @@ class LayerPanel(QFrame):
         elif effect == "emoji":
             self._emoji(form)
         elif effect == "image":
-            button = QPushButton(Path(layer.image_path).name if layer.image_path else "Upload image...")
-            button.clicked.connect(self._pick_image)
+            button = QPushButton(Path(layer.image_path).name if layer.image_path else UPLOAD)
+            button.setToolTip("Click to choose another image")
+            button.clicked.connect(self._upload)
             form.addRow("Your image", button)
             note = QLabel("Always square (1:1). Other shapes are cut from the middle.")
             note.setObjectName("hint")
@@ -314,27 +334,38 @@ class LayerPanel(QFrame):
         box.setAccessibleName("Emoji")
         for name in emoji_names():
             box.addItem(QIcon(str(EMOJI_DIR / f"{name}.png")), "", name)
-        box.addItem("Random (photos only)", RANDOM_EMOJI)
+        box.addItem("Random per person", RANDOM_EMOJI)
+        box.addItem(UPLOAD, UPLOAD)
         box.setCurrentIndex(max(0, box.findData(self.current.emoji)))
-        box.activated.connect(lambda i: self._set("emoji", box.itemData(i)))
+
+        def pick(index):
+            if box.itemData(index) != UPLOAD:
+                self._set("emoji", box.itemData(index))
+            elif not self._upload():
+                box.setCurrentIndex(box.findData(self.current.emoji))
+
+        box.activated.connect(pick)
         form.addRow("Emoji", box)
 
-    def _style_chosen(self) -> None:
-        if self.current.effect == "image" and not self.current.image_path:
-            self._pick_image()
-
-    def _pick_image(self) -> None:
+    def _ask_image(self) -> str:
+        """Let the user choose a picture. Returns "" if there is none to use."""
         path, _ = QFileDialog.getOpenFileName(
-            self, "Upload a cover image", "", "Images (*.png *.jpg *.jpeg *.webp)"
+            self, "Upload own image", "", "Images (*.png *.jpg *.jpeg *.webp)"
         )
-        if not path:
-            return
-        try:
-            load_picture(path)
-        except (OSError, ValueError):
-            QMessageBox.warning(self, "PrivCensored", "That image could not be opened.")
-            return
-        self._set("image_path", path, rebuild=True)
+        if path:
+            try:
+                load_picture(path)
+            except (OSError, ValueError):
+                QMessageBox.warning(self, "PrivCensored", "That image could not be opened.")
+                return ""
+        return path
+
+    def _upload(self) -> bool:
+        path = self._ask_image()
+        if path:
+            self.current.effect = "image"
+            self._set("image_path", path, rebuild=True)
+        return bool(path)
 
     # --- presets ---
 
@@ -348,10 +379,18 @@ class LayerPanel(QFrame):
     def _fill_presets(self) -> None:
         self.preset_box.clear()
         self.preset_box.addItem("Choose a preset...")
-        self.preset_box.addItems(list(BUILT_IN) + list(self.saved))
+        self.preset_box.addItems(list(BUILT_IN) + [UPLOAD] + list(self.saved))
 
     def _use_preset(self, index: int) -> None:
         name = self.preset_box.itemText(index)
+        if name == UPLOAD:
+            path = self._ask_image()
+            if path:
+                self.layers[:] = [Layer(effect="image", image_path=path)]
+                self._refresh_list(0)
+            else:
+                self.preset_box.setCurrentIndex(0)
+            return
         layers = self.saved.get(name) or BUILT_IN.get(name)
         if layers:
             self.layers[:] = copy_look(layers)
@@ -362,7 +401,7 @@ class LayerPanel(QFrame):
         name = name.strip()
         if not ok or not name:
             return
-        if name in BUILT_IN:
+        if name in BUILT_IN or name == UPLOAD:
             QMessageBox.information(self, "PrivCensored", "That name is used by a built-in preset. Try another.")
             return
         self.saved[name] = copy_look(self.layers)

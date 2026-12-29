@@ -30,15 +30,26 @@ class AnalysisWorker(_Worker):
     progress = Signal(int)
     ready = Signal(object)
 
-    def __init__(self, path: Path, threshold: float):
+    def __init__(self, path: Path, threshold: float, earlier: Analysis | None = None):
         super().__init__()
         self.path, self.threshold = path, threshold
+        self.earlier = earlier  # search whose choices are carried over
+        self.part = 0.0
+        self.result: Analysis | None = None
+
+    def _report(self, part: float) -> None:
+        if int(part * 100) != int(self.part * 100):
+            self.progress.emit(int(part * 100))
+        self.part = part
 
     def work(self) -> None:
-        self.ready.emit(analyse(
-            self.path, FaceDetector(self.threshold),
-            lambda part: self.progress.emit(int(part * 100)), self.isInterruptionRequested,
-        ))
+        result = analyse(
+            self.path, FaceDetector(self.threshold), self._report, self.isInterruptionRequested
+        )
+        if self.earlier:
+            result.adopt(self.earlier)
+        self.result = result
+        self.ready.emit(result)
 
 
 class FollowWorker(_Worker):

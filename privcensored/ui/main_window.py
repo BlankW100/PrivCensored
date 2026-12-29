@@ -5,10 +5,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import perf_counter
 
-from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import QSettings, QStandardPaths, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
@@ -24,9 +24,12 @@ from .layer_panel import LayerPanel, copy_look
 from .people_strip import PeopleStrip
 from .player import VIEW_SIDE, Player
 from .preview import Preview
+from .timeline import Timeline
 from .track_workers import AnalysisWorker, FollowWorker
 
 DEFAULT_SENSITIVITY = 40
+SPEEDS = {"0.5x": 0.5, "1x": 1.0, "2x": 2.0, "4x": 4.0}
+SKIP_SECONDS = 5
 
 
 @dataclass
@@ -39,14 +42,28 @@ class MediaFile:
     faces: list[Face] | None = None  # photos, once searched
     analysis: Analysis | None = None  # videos, once searched
     outdated: Analysis | None = None  # choices to carry into the next search
+    problem: str = ""  # why the search failed
 
     @property
     def threshold(self) -> float:
         return 1 - self.sensitivity / 100
 
-    def summary(self) -> str:
+    @property
+    def needs_search(self) -> bool:
+        return not is_image(self.path) and self.analysis is None and not self.problem
+
+    def summary(self, searching: int | None = None) -> str:
         look = " + ".join(f"{REGIONS[l.region]} {EFFECTS[l.effect].split(' (')[0].lower()}" for l in self.layers)
-        return f"{self.path.name}\n{look or 'No censoring'}"
+        text = f"{self.path.name}\n{look or 'No censoring'}"
+        if is_image(self.path):
+            return text
+        if self.analysis:
+            state = "Ready to review"
+        elif self.problem:
+            state = "Search failed"
+        else:
+            state = "Waiting to be searched" if searching is None else f"Finding people... {searching}%"
+        return f"{text}\n{state}"
 
 
 class MainWindow(QMainWindow):
@@ -100,6 +117,8 @@ class MainWindow(QMainWindow):
         self.glitch_timer = QTimer(self, interval=70)  # keeps a moving glitch moving
         self.glitch_timer.timeout.connect(self._render)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._play_or_pause)
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self._skip(-SKIP_SECONDS))
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self._skip(SKIP_SECONDS))
         delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.files, self._remove_file)
         delete.setContext(Qt.ShortcutContext.WidgetShortcut)
         self._update_state()
@@ -130,10 +149,21 @@ class MainWindow(QMainWindow):
         box = QVBoxLayout()
         box.setSpacing(8)
         box.addWidget(self.preview, 1)
-        self.timeline = QSlider(Qt.Orientation.Horizontal)
+        self.timeline = Timeline()
         self.timeline.setAccessibleName("Video position")
+        self.timeline.setToolTip("Click or drag to any moment. Left and Right arrows skip 5 seconds")
         self.timeline.setRange(0, 1000)
         self.timeline.valueChanged.connect(self._seek)
+        self.timeline.sliderPressed.connect(self._drag_started)
+        self.timeline.sliderReleased.connect(self._drag_ended)
+        self.resume = False  # keep playing once the timeline is let go
+        self.speed = QComboBox()
+        self.speed.setAccessibleName("Playback speed")
+        self.speed.setToolTip("Playback speed for the preview. Exports are not changed")
+        for name, value in SPEEDS.items():
+            self.speed.addItem(name, value)
+        self.speed.setCurrentText("1x")
+        self.speed.activated.connect(self._speed_changed)
         self.clock = QLabel("0:00")
         self.video_row = QWidget()
         row = QHBoxLayout(self.video_row)
@@ -145,6 +175,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.play_button)
         row.addWidget(self.timeline, 1)
         row.addWidget(self.clock)
+        row.addWidget(self.speed)
         box.addWidget(self.video_row)
         self.people = PeopleStrip()
         self.people.toggled.connect(self._toggle_person)
@@ -236,6 +267,7 @@ class MainWindow(QMainWindow):
             self.files.setCurrentRow(first)
         elif paths:
             self._say("Nothing new to add. PrivCensored opens JPG, PNG, WebP, MP4, MOV, MKV, AVI and WebM.")
+        self._search_next()
         self._update_state(info=first is not None)
 
     def _choose_files(self) -> None:
@@ -248,15 +280,19 @@ class MainWindow(QMainWindow):
         row = self.files.currentRow()
         if row < 0 or self.worker:
             return
+        if self.searcher and self.searcher.path == self.media[row].path:
+            self._stop_search()
         self.files.blockSignals(True)
         self.files.takeItem(row)
         del self.media[row]
         self.files.blockSignals(False)
         self._open_row(self.files.currentRow())
+        self._search_next()
 
     def _open_row(self, row: int) -> None:
         self._stop_player()
-        self._stop_search()
+        self._stop_follow()
+        self.resume = False
         for timer in (self.seek_timer, self.detect_timer, self.glitch_timer):
             timer.stop()
         if self.reader:
@@ -279,10 +315,7 @@ class MainWindow(QMainWindow):
                 else:
                     self.reader = VideoReader(file.path)
                     self._show_video_frame()
-                    if file.analysis is None:
-                        self._start_search()
-                    else:
-                        self.people.show_people(file.analysis)
+                    self._show_people()
             except Exception as error:
                 self.preview.message = f"{file.path.name} could not be opened.\n{error}"
             self.panel.show_look(file.layers, file.path.name)
@@ -308,7 +341,7 @@ class MainWindow(QMainWindow):
     def _look_changed(self) -> None:
         if not self.file:
             return
-        self.files.item(self.media.index(self.file)).setText(self.file.summary())
+        self._show_status(self.file)
         if self.player:
             self.player.layers = copy_look(self.file.layers)
         else:
@@ -317,10 +350,10 @@ class MainWindow(QMainWindow):
     def _use_everywhere(self) -> None:
         if not self.file:
             return
-        for row, file in enumerate(self.media):
+        for file in self.media:
             if file is not self.file:
                 file.layers = copy_look(self.file.layers)
-                self.files.item(row).setText(file.summary())
+                self._show_status(file)
         self._say(f"All {len(self.media)} files now use this look. You can still change each one.")
 
     # --- faces ---
@@ -341,10 +374,15 @@ class MainWindow(QMainWindow):
         if self.frame is None or not self.file:
             return
         if self.reader:
-            self._stop_search()
+            if self.searcher and self.searcher.path == self.file.path:
+                self._stop_search()
+            self._stop_follow()
             self.file.outdated = self.file.analysis or self.file.outdated
-            self.file.analysis = None
-            self._start_search()
+            self.file.analysis, self.file.problem = None, ""
+            self._show_status(self.file)
+            self._search_next()
+            self._show_people()
+            self._update_state(info=False)
         new = self._find(self.frame)
         if not self.reader:
             # Keep boxes drawn by hand and faces the user chose to leave visible.
@@ -387,42 +425,94 @@ class MainWindow(QMainWindow):
 
     # --- people in videos ---
 
-    def _start_search(self) -> None:
-        self.searcher = AnalysisWorker(self.file.path, self.file.threshold)
+    def _search_next(self) -> None:
+        """Search the videos one after another, the open one first."""
+        if self.searcher or self.worker:
+            return
+        waiting = [file for file in self.media if file.needs_search]
+        if not waiting:
+            return
+        file = self.file if self.file in waiting else waiting[0]
+        self.searcher = AnalysisWorker(file.path, file.threshold, file.outdated)
         self.searcher.progress.connect(self._on_search_progress)
         self.searcher.ready.connect(self._on_search_done)
         self.searcher.failed.connect(self._on_search_failed)
-        self.people.show_people(None, "Finding people... 0%")
-        self.searcher.start()
+        self._show_status(file)
+        self.searcher.start(QThread.Priority.LowPriority)  # playback comes first
 
     def _stop_search(self) -> None:
-        workers, self.searcher, self.follower = (self.searcher, self.follower), None, None
-        for worker in workers:
-            if worker:
-                worker.stop()
+        searcher, self.searcher = self.searcher, None
+        if searcher:
+            searcher.stop()
 
-    def _on_search_progress(self, percent: int) -> None:
-        if self.sender() is self.searcher:
-            self.people.title.setText(f"Finding people... {percent}%  You can already press Play.")
+    def _stop_follow(self) -> None:
+        follower, self.follower = self.follower, None
+        if follower:
+            follower.stop()
+
+    def _file_for(self, path: Path) -> MediaFile | None:
+        return next((file for file in self.media if file.path == path), None)
+
+    def _show_status(self, file: MediaFile) -> None:
+        busy = self.searcher and self.searcher.path == file.path
+        self.files.item(self.media.index(file)).setText(
+            file.summary(int(self.searcher.part * 100) if busy else None)
+        )
+        if file is self.file and not file.analysis:
+            self._show_people()
+
+    def _show_people(self) -> None:
+        if not self.reader:
+            return
+        file = self.file
+        if file.analysis:
+            self.people.show_people(file.analysis)
+        elif file.problem:
+            self.people.show_people(None, f"The search stopped: {file.problem}")
+        elif self.searcher and self.searcher.path == file.path:
+            percent = int(self.searcher.part * 100)
+            self.people.show_people(None, f"Finding people... {percent}%  You can work on other files meanwhile.")
+        else:
+            self.people.show_people(None, "Waiting to be searched. You can work on other files meanwhile.")
+
+    def _on_search_progress(self, _percent: int) -> None:
+        file = self.sender() is self.searcher and self._file_for(self.searcher.path)
+        if file:
+            self._show_status(file)
 
     def _on_search_failed(self, text: str) -> None:
-        if self.sender() is self.searcher:
-            self.searcher = None
-            self.people.show_people(None, f"The search stopped: {text}")
+        if self.sender() is not self.searcher:
+            return
+        file = self._file_for(self.searcher.path)
+        self.searcher.wait()
+        self.searcher = None
+        if file:
+            file.problem = text
+            self._show_status(file)
+        self._search_next()
 
     def _on_search_done(self, analysis: Analysis) -> None:
         if self.sender() is not self.searcher:
             return
+        path = self.searcher.path
         self.searcher.wait()
         self.searcher = None
-        if self.file.outdated:
-            analysis.adopt(self.file.outdated)
-            self.file.outdated = None
-        self.file.analysis = analysis
-        if self.player:
-            self.player.faces_at = analysis.faces_at
-        self._people_changed(rebuild=True)
-        self._update_state()
+        self._keep_analysis(path, analysis)
+        self._search_next()
+        if not self.searcher and not self.isActiveWindow():
+            QApplication.alert(self)  # flash the taskbar button
+
+    def _keep_analysis(self, path: Path, analysis: Analysis) -> None:
+        file = self._file_for(path)
+        if not file:
+            return
+        file.analysis, file.outdated = analysis, None
+        self._show_status(file)
+        if file is self.file:
+            if self.player:
+                self.player.faces_at = analysis.faces_at
+            self._people_changed(rebuild=True)
+            self._update_state()
 
     def _people_changed(self, rebuild: bool = False) -> None:
         if rebuild:
@@ -478,11 +568,35 @@ class MainWindow(QMainWindow):
     # --- video ---
 
     def _seek(self, _value: int) -> None:
-        self._stop_player()
+        if self.player:  # moved with the keyboard while playing
+            self.resume = True
+            self._stop_player()
+        if not self.seek_timer.isActive():  # keep showing pictures during a drag
+            self.seek_timer.start()
+
+    def _drag_started(self) -> None:
+        if self.player:
+            self.resume = True
+            self._stop_player()
+
+    def _drag_ended(self) -> None:
         self.seek_timer.start()
+
+    def _skip(self, seconds: float) -> None:
+        if self.reader and self.reader.duration:
+            step = max(1, round(abs(seconds) / self.reader.duration * 1000))
+            self.timeline.setValue(self.timeline.value() + (step if seconds > 0 else -step))
+
+    def _speed_changed(self, _index: int) -> None:
+        if self.player:
+            self.player.speed = self.speed.currentData()
 
     def _show_video_frame(self) -> None:
         if not self.reader:
+            return
+        if self.resume and not self.timeline.isSliderDown():
+            self.resume = False
+            self._play_or_pause()
             return
         self.time = self.reader.duration * self.timeline.value() / 1000
         try:
@@ -502,6 +616,7 @@ class MainWindow(QMainWindow):
     def _play_or_pause(self) -> None:
         if self.player:
             self._stop_player()
+            self.resume = False
             self._show_video_frame()
             return
         if not self.reader or self.worker or not self.play_button.isEnabled():
@@ -511,7 +626,7 @@ class MainWindow(QMainWindow):
             start = 0.0
         self.glitch_timer.stop()
         self.player = Player(self.file.path, start, copy_look(self.file.layers), self.file.threshold,
-                             self.file.analysis and self.file.analysis.faces_at)
+                             self.file.analysis and self.file.analysis.faces_at, self.speed.currentData())
         self.player.show_original = self.original.isChecked()
         self.player.frame_ready.connect(self._on_play_frame)
         self.player.failed.connect(lambda text: self._say(f"Playback stopped: {text}", warn=True))
@@ -677,17 +792,18 @@ class MainWindow(QMainWindow):
 
     def _start(self, files: list[MediaFile], target: Path, mode: str) -> None:
         self._stop_player()
-        self._stop_search()  # the export searches whatever is left
         self.export_folder = target if mode == "folder" else target.parent
         self.settings.setValue("export_folder", str(self.export_folder))
         jobs = [
             Job(f.path, copy_look(f.layers), f.threshold, self._suffix(f),
                 None if f.faces is None else [face.scaled(1) for face in f.faces],
-                f.analysis and replace(f.analysis))
+                f.analysis and replace(f.analysis), f.outdated,
+                self.searcher if self.searcher and self.searcher.path == f.path else None)
             for f in files
         ]
         self.worker = ExportWorker(jobs, target, mode, self.quality.currentData())
         self.worker.progress.connect(self._on_progress)
+        self.worker.searched.connect(self._keep_analysis)
         self.worker.finished_all.connect(self._on_finished)
         self.progress.setValue(0)
         self._update_state()
@@ -700,8 +816,7 @@ class MainWindow(QMainWindow):
     def _on_finished(self, count: int, notes: list, cancelled: bool) -> None:
         self.worker.wait()
         self.worker = None
-        if self.reader and self.file.analysis is None:
-            self._start_search()
+        self._search_next()
         self._update_state()
         box = QMessageBox(self)
         box.setWindowTitle("PrivCensored")
@@ -719,10 +834,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._stop_player()
-        self._stop_search()
+        self._stop_follow()
         if self.worker:
             self.worker.requestInterruption()
             self.worker.wait()
+        self._stop_search()
         if self.reader:
             self.reader.close()
         event.accept()
