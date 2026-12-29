@@ -650,3 +650,52 @@ def test_seen_times_leave_out_the_margins():
     analysis = track(lambda i: [walking(i)] if 20 <= i <= 30 else [])
     person, = analysis.people
     assert person.seen == (20, 30) and person.first < 20 and person.last > 30
+
+
+# --- covers must not blow up ---
+
+
+def largest(person, region="eyes"):
+    layer = Layer(region=region, effect="cover")
+    return max(a.w * a.h for f in person.faces.values() for a in region_areas(f, layer))
+
+
+def test_one_giant_match_does_not_fill_the_screen():
+    def script(i):
+        face = walking(i)
+        if i in (20, 21, 33):
+            face = Face.from_box(face.x - 200, face.y - 200, 450, 460)
+            face.score = 0.9
+        return [face]
+
+    analysis = track(script)
+    normal = region_areas(walking(0), Layer(region="eyes", effect="cover"))[0]
+    assert max(largest(p) for p in analysis.people if len(p.faces) > 10) < 2 * normal.w * normal.h
+
+
+def test_unclear_eyes_in_some_frames_keep_the_bar_a_bar():
+    def script(i):
+        face = walking(i)
+        if i % 3 == 0:
+            face.points[:] = face.points[0]  # all points in one place
+        return [face]
+
+    person, = track(script).people
+    for i, face in person.faces.items():
+        bar, = region_areas(face, Layer(region="eyes", effect="cover"))
+        assert bar.w > 3 * bar.h, i
+    assert person.faces[24].points[0] == pytest.approx(walking(24).points[0], abs=3)
+
+
+def test_following_never_grows_the_cover_much(monkeypatch):
+    import privcensored.tracking as tracking
+
+    monkeypatch.setattr(tracking, "_flow_step", lambda _a, _b, box: box * [1, 1, 1.05, 1.05])
+
+    def seen(i):
+        face = Face.from_box(200, 90, 60, 60)
+        face.score = 0.9
+        return [face] if i < 10 else []
+
+    person, = track(seen, frames=100).people
+    assert max(f.box_w for f in person.faces.values()) < 60 * 1.6
