@@ -158,6 +158,21 @@ def _upright(frame: av.VideoFrame) -> np.ndarray:
     return np.ascontiguousarray(np.rot90(pixels, turns) if turns else pixels)
 
 
+class Picture:
+    """A decoded video frame, turned into pixels only when asked."""
+
+    def __init__(self, frame: av.VideoFrame):
+        self._frame = frame
+
+    def __call__(self) -> np.ndarray:
+        return _upright(self._frame)
+
+    def tiny(self) -> np.ndarray:
+        """32 x 18 grey pixels, enough to notice a new scene. Very cheap."""
+        small = self._frame.reformat(width=32, height=18, format="gray", interpolation="AREA")
+        return np.ascontiguousarray(small.to_ndarray())
+
+
 class VideoReader:
     """Random access and playback for the preview."""
 
@@ -191,14 +206,14 @@ class VideoReader:
             self.position = max(0.0, last.time - self.start)
         return _upright(last)
 
-    def play_from(self, seconds: float) -> Iterator[tuple[float, Callable[[], np.ndarray]]]:
-        """Yield (time, function that gives the picture) for each frame."""
+    def play_from(self, seconds: float) -> Iterator[tuple[float, Picture]]:
+        """Yield (time, picture) for each frame. Call the picture to get pixels."""
         target = self.start + max(0.0, seconds)
         self.container.seek(int(target / self.stream.time_base), stream=self.stream)
         for frame in self.container.decode(self.stream):
             time = frame.time if frame.time is not None else target
             if time >= target - 1e-3:
-                yield max(0.0, time - self.start), lambda frame=frame: _upright(frame)
+                yield max(0.0, time - self.start), Picture(frame)
 
     def close(self) -> None:
         self.container.close()

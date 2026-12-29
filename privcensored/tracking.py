@@ -31,6 +31,10 @@ LEAD = 0.5  # seconds a cover starts early and stays late
 CUT_LEVEL = 30  # average brightness change that counts as a new scene
 DRAWN_REACH = 10.0  # seconds a hand-drawn box is followed, each way
 FLOW_SIDE = 480
+SIDE_STEP = 0.025  # how much better a different tilt must score to be believed
+# Moments examined per second. People do not move far in 1/12 of a second, so the
+# frames between are filled in. 0 examines every frame.
+SEARCH_RATES = {"Fast": 12, "Careful": 0}
 
 
 @dataclass
@@ -78,7 +82,7 @@ class Analysis:
     # Hand-made changes: person -> region -> frame index -> Nudge. Between two
     # changed frames the cover glides from one to the other.
     adjust: dict[int, dict[str, dict[int, Nudge]]] = field(default_factory=dict)
-    has_body: bool = False  # searched for 18+ parts too
+    searched: frozenset[str] = frozenset()  # "face", "body" or both
 
     def index_at(self, time: float) -> int:
         i = bisect_left(self.times, time)
@@ -121,12 +125,6 @@ class Analysis:
     def restore(self, state) -> None:
         self.visible, self.adjust, drawn = state
         self.people = [p for p in self.people if not p.drawn] + drawn
-
-    def add_body(self, other: "Analysis") -> None:
-        """Take in the 18+ parts found by a separate search."""
-        number = max((p.number for p in self.people), default=0)
-        self.people = self.people + [replace(p, number=number + i) for i, p in enumerate(other.people, 1)]
-        self.has_body = True
 
     def scene(self, index: int) -> tuple[int, int]:
         """First and last frame of the scene that holds this frame."""
@@ -227,7 +225,25 @@ def _steady(faces: dict[int, Face]) -> dict[int, Face]:
         around = np.median(sizes[max(0, k - 5) : k + 6])
         if around / 1.6 < sizes[k] < around * 1.6:
             kept[i] = faces[i]
-    return kept or faces
+    return _without_slips(kept or faces)
+
+
+def _without_slips(faces: dict[int, Face]) -> dict[int, Face]:
+    """Drop sightings whose tilt or eyes disagree with those around them."""
+    order = [i for i in sorted(faces) if points_reliable(faces[i])]
+    if len(order) < 5 or faces[order[0]].kind != "face":
+        return faces
+    tilt = np.unwrap([face_angle(faces[i]) for i in order])
+    # Where the eyes are, seen from the middle of the face, in face sizes.
+    eyes = np.array([(faces[i].points[:2].mean(0) - faces[i].centre) / _size(faces[i]) for i in order])
+    result = dict(faces)
+    for k, i in enumerate(order):
+        window = slice(max(0, k - 2), k + 3)
+        turned = abs(tilt[k] - np.median(tilt[window]))
+        moved = np.hypot(*(eyes[k] - np.median(eyes[window], 0)))
+        if turned > np.radians(14) or moved > 0.14:
+            del result[i]
+    return result
 
 
 def _borrow_points(faces: dict[int, Face]) -> dict[int, Face]:
@@ -256,6 +272,7 @@ class _Track:
         self.faces = {index: face}
         self.last_time = time
         self.speed = np.zeros(2)  # pixels per second
+        self.turning = 0.0  # degrees per second
         self.thumb, self.thumb_value = None, 0.0
         self.followed: dict[int, Face] = {}  # places taken from the picture's movement
         self.size = _size(face)  # at the last real sighting
@@ -264,6 +281,12 @@ class _Track:
     @property
     def last_face(self) -> Face:
         return self.faces[max(self.faces)]
+
+    @property
+    def hurried(self) -> bool:
+        if self.followed and max(self.followed) > max(self.faces):
+            return True
+        return np.hypot(*self.speed) > 1.2 * self.size or self.turning > 60
 
     def expected(self, time: float) -> Face:
         if self.followed and max(self.followed) > max(self.faces):
@@ -276,6 +299,8 @@ class _Track:
         step = max(time - self.last_time, 1e-3)
         moved = (np.array(face.centre) - self.last_face.centre) / step
         self.speed = 0.6 * self.speed + 0.4 * moved
+        turned = abs(np.degrees(_difference(face_angle(face), face_angle(self.last_face)))) / step
+        self.turning = 0.6 * self.turning + 0.4 * min(turned, 360)
         self.faces[index], self.last_time, self.size = face, time, _size(face)
 
 
@@ -307,23 +332,43 @@ class Tracker:
         self.active: list[_Track] = []
         self.done: list[_Track] = []
         self.times: list[float] = []
-        self.weak: list[list[Face]] = []  # unused weak detections per frame
+        self.steps: list[int] = []  # the frames that were examined
+        self.weak: dict[int, list[Face]] = {}  # their unused weak detections
         self.cuts: list[int] = []
-        self._small = None
+        self._tiny = None
         self._grays: deque[tuple[int, float, np.ndarray]] = deque()  # the last few seconds
         self._scale = 1.0
         self._short = 1  # short side of the picture
 
-    def add_frame(self, time: float, frame: np.ndarray) -> None:
+    def new_scene(self, tiny: np.ndarray) -> bool:
+        """Compare with the frame before. Call this once for every frame."""
+        before, self._tiny = self._tiny, tiny
+        return before is not None and cv2.absdiff(tiny, before).mean() > CUT_LEVEL
+
+    def due(self, time: float, rate: float) -> bool:
+        """Is it time to examine a frame again?"""
+        if not rate or not self.steps:
+            return True
+        if any(track.hurried for track in self.active):
+            rate *= 2  # someone moves or tilts fast, or was just lost
+        return time - self.times[self.steps[-1]] >= 0.999 / rate
+
+    def skip_frame(self, time: float) -> None:
+        self.times.append(time)
+
+    def add_frame(self, time: float, frame: np.ndarray, cut: bool | None = None) -> None:
         index = len(self.times)
         self.times.append(time)
-        small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (32, 18), interpolation=cv2.INTER_AREA)
-        if self._small is not None and cv2.absdiff(small, self._small).mean() > CUT_LEVEL:
+        if cut is None:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            cut = self.new_scene(cv2.resize(gray, (32, 18), interpolation=cv2.INTER_AREA))
+        before = self.steps[-1] if self.steps else -1
+        self.steps.append(index)
+        if cut:
             self.cuts.append(index)
             self.done += self.active
             self.active = []
             self._grays.clear()
-        self._small = small
         self._short = min(frame.shape[:2])
         self._scale = min(1.0, FLOW_SIDE / max(frame.shape[:2]))
         gray = cv2.resize(frame, None, fx=self._scale, fy=self._scale, interpolation=cv2.INTER_AREA)
@@ -350,7 +395,7 @@ class Tracker:
         matched = {id(track) for track, _ in pairs}
         for track in self.active:
             if id(track) not in matched:
-                self._follow(track, index)
+                self._follow(track, before, index)
         for face in new:
             if not any(same_face(face, other) for _, other in pairs):
                 track = _Track(index, time, face)
@@ -358,7 +403,7 @@ class Tracker:
                 self._keep_thumb(track, frame, face)
                 self._follow_back(track, index)
                 self.active.append(track)
-        self.weak.append(weak)
+        self.weak[index] = weak
         gone = [
             t for t in self.active
             if time - t.last_time > (FOLLOW if index in t.followed else MAX_GAP)
@@ -389,10 +434,10 @@ class Tracker:
         rx, ry = result.centre
         return replace(_shifted(result, box[0] / k - rx, box[1] / k - ry), score=0.0)
 
-    def _follow(self, track: _Track, index: int) -> None:
+    def _follow(self, track: _Track, before: int, index: int) -> None:
         """Detection lost this face. Keep the cover on what is moving there."""
-        start = track.followed.get(index - 1) or track.faces.get(index - 1)
-        if start is None or len(self._grays) < 2 or self._grays[-2][0] != index - 1:
+        start = track.followed.get(before) or track.faces.get(before)
+        if start is None or len(self._grays) < 2 or self._grays[-2][0] != before:
             return
         face = self._moved(start, track.size, self._grays[-2][2], self._grays[-1][2])
         if face:
@@ -418,7 +463,14 @@ class Tracker:
         for track, face in pairs:
             tilt = face_angle(track.last_face)
             if abs(np.degrees(tilt)) > 8 and any(face is f for _, f in biggest):
-                better = self.detector.look_near(frame, face, tilt)
+                # Also a little to both sides, or the tilt lags behind a head
+                # that is turning back.
+                seen = [
+                    (view.score - (SIDE_STEP if turn else 0), view)
+                    for turn in (0.0, -0.45, 0.45)
+                    if (view := self.detector.look_near(frame, face, tilt + turn))
+                ]
+                better = max(seen, key=lambda item: item[0], default=(0, None))[1]
                 if better and better.score > face.score - 0.05:
                     face = better
             result.append((track, face))
@@ -468,7 +520,7 @@ class Tracker:
             return False  # filling the whole picture takes better proof
         scores = [f.score for f in track.faces.values()]
         sure = self.detector.sure
-        if len(self.times) < 5 or max(scores) >= sure:
+        if len(self.steps) < 5 or max(scores) >= sure:
             return True
         strong = sum(s >= self.detector.threshold for s in scores)
         return len(scores) > 1 and (max(scores) >= sure - 0.1 or strong / len(scores) > 0.15)
@@ -483,7 +535,8 @@ class Tracker:
                 continue
             around = 0
             for i, face in track.faces.items():
-                near = other.faces.get(i) or other.faces.get(i - 1) or other.faces.get(i + 1)
+                near = min(other.faces, key=lambda j: abs(j - i))
+                near = other.faces[near] if abs(near - i) <= 6 else None
                 if near and _size(face) > 1.6 * _size(near) and face.contains(*near.centre):
                     around += 1
             if around > len(track.faces) / 2:
@@ -495,8 +548,9 @@ class Tracker:
         index = min(track.faces)
         start, _ = analysis.scene(index)
         face, missed = track.faces[index], 0
-        while index > start and missed < 4:
-            index -= 1
+        for index in reversed([step for step in self.steps if start <= step < index]):
+            if missed >= 4:
+                break
             best = max(self.weak[index], key=lambda f: _likeness(face, f), default=None)
             if best is not None and _likeness(face, best) > 0.25:
                 self.weak[index].remove(best)
@@ -581,6 +635,7 @@ def analyse(
     detector: FaceDetector | BodyDetector,
     progress: Callable[[float], None] = lambda _: None,
     cancelled: Callable[[], bool] = lambda: False,
+    rate: float = 0,
 ) -> Analysis:
     reader = VideoReader(path)
     try:
@@ -588,7 +643,11 @@ def analyse(
         for time, picture in reader.play_from(0.0):
             if cancelled():
                 raise Cancelled()
-            tracker.add_frame(time, picture())
+            cut = tracker.new_scene(picture.tiny())
+            if cut or tracker.due(time, rate):
+                tracker.add_frame(time, picture(), cut)
+            else:
+                tracker.skip_frame(time)
             if reader.duration:
                 progress(min(0.99, time / reader.duration))
         if not tracker.times:
@@ -601,32 +660,30 @@ def analyse(
 
 def search_video(
     path: str | Path,
+    kind: str,
     threshold: float,
-    faces: bool,
-    body: bool,
+    rate: float = 0,
     progress: Callable[[float], None] = lambda _: None,
     cancelled: Callable[[], bool] = lambda: False,
-) -> tuple[Analysis | None, Analysis | None]:
-    """Search for faces, exposed 18+ parts, or both. See `join`."""
-    share = 0.4 if faces and body else 1.0 if faces else 0.0
-    found = parts = None
-    if faces:
-        found = analyse(path, FaceDetector(threshold), lambda p: progress(p * share), cancelled)
-    if body:
-        parts = analyse(path, BodyDetector(threshold), lambda p: progress(share + p * (1 - share)), cancelled)
-    return found, parts
+) -> Analysis:
+    """Search for one kind of thing: "face" or "body". See `join`."""
+    detector = FaceDetector(threshold) if kind == "face" else BodyDetector(threshold)
+    return analyse(path, detector, progress, cancelled, rate)
 
 
-def join(current: Analysis | None, found, earlier: Analysis | None) -> Analysis:
-    """Add new results to what is there, keeping the user's choices."""
-    faces, parts = found
-    result = faces or current
-    if faces and earlier:
-        result.adopt(earlier)
-    if parts:
-        result.add_body(parts)
-        if earlier:
-            result.adopt(replace(earlier, people=[p for p in earlier.people if p.kind != "face" and not p.drawn]))
+def join(current: Analysis | None, found: Analysis, kind: str, earlier: Analysis | None = None) -> Analysis:
+    """Add one search's results to what is there, keeping the user's choices.
+
+    The searches for faces and for body parts are independent and may finish in
+    any order.
+    """
+    result = current or Analysis(found.times, [], found.cuts)
+    number = max((p.number for p in result.people), default=0)
+    result.people = result.people + [replace(p, number=number + i) for i, p in enumerate(found.people, 1)]
+    result.searched = result.searched | {kind}
+    if earlier:
+        mine = [p for p in earlier.people if (p.kind == "face") == (kind == "face")]
+        result.adopt(replace(earlier, people=mine))
     return result
 
 
