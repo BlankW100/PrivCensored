@@ -29,6 +29,9 @@ python3 -m venv .venv
   Chests can get one box over both breasts, a box on each, or small nipple covers.
 - Follows each person through a video, and lets you leave chosen people visible.
 - Gives every file its own look. One button copies a look to all files.
+- Searches for faces and for 18+ parts separately. Tick only what you need, and only that
+  search runs.
+- Keeps searching at full speed while minimised, and keeps the PC awake while it is busy.
 - Searches several videos at once in the background, while you work on other files.
 - Plays videos in the preview with the censoring on, at 0.5x to 4x speed (no sound).
   Click or drag the timeline to any moment, or skip 5 seconds with the arrow keys.
@@ -73,6 +76,12 @@ saved as presets.
 
 Export one file, or all of them as separate files or one ZIP. Video GIFs get very
 large, so keep them short and small.
+
+## Search speed
+
+- **Fast** (default) looks at 12 to 24 moments per second, more when someone moves or tilts
+  quickly, and fills in the frames between.
+- **Careful** looks at every frame. Use it if a fast video has gaps.
 
 ## Privacy label
 
@@ -122,6 +131,10 @@ The label rates the current look, not whether every face was found.
 5. **Export** (`media.py`): frames are encoded to a temporary file that is renamed
    only when complete. If anything fails, the export stops, so an uncensored
    frame is never written.
+
+## If something goes wrong
+
+Problems are shown in a window and saved in `%APPDATA%\PrivCensored\PrivCensored\errors.log`.
 
 ## Tests
 
