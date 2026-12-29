@@ -1,0 +1,24 @@
+@echo off
+rem Sets up FaceVeil on the first run, then starts it.
+cd /d "%~dp0"
+if exist ".venv\ready" goto start
+where py >nul 2>nul && (set "PY=py -3") || (set "PY=python")
+%PY% -c "import sys; sys.exit(sys.version_info < (3, 12))" 2>nul
+if errorlevel 1 (
+    echo FaceVeil needs Python 3.12 or newer. Get it from https://www.python.org/downloads/
+    echo Tick "Add python.exe to PATH" in the installer, then run this file again.
+    pause
+    exit /b 1
+)
+echo First run: downloading what FaceVeil needs. This happens once.
+%PY% -m venv .venv || goto failed
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt || goto failed
+echo ok> ".venv\ready"
+:start
+".venv\Scripts\python.exe" -m faceveil %*
+if errorlevel 1 pause
+exit /b
+:failed
+echo Setup did not finish. Check your internet connection and run this file again.
+pause
+exit /b 1
