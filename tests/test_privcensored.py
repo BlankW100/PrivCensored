@@ -10,7 +10,7 @@ from PIL import Image
 from privcensored.detector import Face, FaceDetector, HoldFilter, drop_unconfirmed, merge
 from privcensored.effects import (
     EFFECTS, MEDIUM, NONE, REGIONS, STRONG, WEAK, Layer, apply_layers, emoji_names, privacy_level,
-    region_areas,
+    _text_mask, region_areas, text_runs,
 )
 from privcensored.tracking import Analysis, Tracker, analyse, follow_box
 from privcensored.media import (
@@ -444,3 +444,22 @@ def test_removed_drawn_box_is_gone():
     number = analysis.add_drawn({0: walking(0)}, None).number
     analysis.remove(number)
     assert analysis.faces_at(0.0) == []
+
+
+# --- text in other languages ---
+
+
+def test_text_is_split_by_language():
+    assert text_runs("CENSORED 打码", "Impact") == [("CENSORED ", "Impact"), ("打码", "chinese")]
+    assert text_runs("秘密です", "Impact") == [("秘密です", "japanese")]
+    assert text_runs("비밀", "Impact") == [("비밀", "korean")]
+
+
+@pytest.mark.parametrize("text", ["已打码", "モザイク", "검열됨", "OK 秘密 비밀", "é ñ Ж"])
+def test_every_language_draws_real_letters(text):
+    missing = _text_mask("\U0010fffd" * len(text), "Arial Bold", 60, 400, 80)
+    drawn = _text_mask(text, "Arial Bold", 60, 400, 80)
+    assert drawn.max() > 0.9 and (drawn != missing).any()
+    rows, columns = np.where(drawn > 0.5)
+    assert abs((rows.min() + rows.max()) / 2 - 40) < 5, "centred up and down"
+    assert abs((columns.min() + columns.max()) / 2 - 200) < 8, "centred across"

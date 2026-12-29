@@ -23,7 +23,7 @@ EFFECTS = {
     "cover": "Bar / solid cover",
     "glitch": "Glitch",
     "emoji": "Emoji",
-    "image": "Own image (upload)",
+    "image": "Own image",
     "blur": "Blur",
 }
 EMOJI_DIR = Path(__file__).parent / "emoji"
@@ -35,7 +35,16 @@ FONTS = {
     "Consolas": ["consolab.ttf", "DejaVuSansMono-Bold.ttf"],
     "Comic Sans": ["comicbd.ttf"],
     "Georgia": ["georgiab.ttf"],
-    "Chinese (YaHei)": ["msyhbd.ttc", "msyh.ttc"],
+}
+# Used for characters the chosen font does not have. All ship with Windows;
+# the second half are the usual Linux and macOS ones. (file, index in file)
+_NOTO = "NotoSansCJK-Bold.ttc"
+SCRIPT_FONTS = {
+    "japanese": [("YuGothB.ttc", 0), ("meiryob.ttc", 0), ("msgothic.ttc", 0), (_NOTO, 0),
+                 ("Hiragino Sans GB.ttc", 0)],
+    "korean": [("malgunbd.ttf", 0), ("malgun.ttf", 0), (_NOTO, 1), ("AppleSDGothicNeo.ttc", 0)],
+    "chinese": [("msyhbd.ttc", 0), ("msyh.ttc", 0), ("simhei.ttf", 0), (_NOTO, 2), ("PingFang.ttc", 0)],
+    "other": [("segoeuib.ttf", 0), ("arialbd.ttf", 0), ("DejaVuSans-Bold.ttf", 0)],
 }
 
 MAX_PATCH = 1200
@@ -198,24 +207,66 @@ def _shape_mask(w: int, h: int, corner: int) -> np.ndarray:
 
 @lru_cache(maxsize=256)
 def _font(name: str, size: int):
-    for candidate in FONTS.get(name, []) + ["arialbd.ttf", "DejaVuSans-Bold.ttf"]:
+    """`name` is a font from the list, or a script such as "korean"."""
+    choices = SCRIPT_FONTS.get(name) or [(file, 0) for file in FONTS.get(name, [])]
+    for file, index in choices + SCRIPT_FONTS["other"]:
         try:
-            return ImageFont.truetype(candidate, size)
+            return ImageFont.truetype(file, size, index=index)
         except OSError:
             continue
     return ImageFont.load_default(size)
 
 
+def _script(char: str) -> str:
+    code = ord(char)
+    if 0x3040 <= code <= 0x30FF or 0x31F0 <= code <= 0x31FF or 0xFF66 <= code <= 0xFF9F:
+        return "japanese"
+    if 0xAC00 <= code <= 0xD7AF or 0x1100 <= code <= 0x11FF or 0x3130 <= code <= 0x318F:
+        return "korean"
+    if 0x2E80 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFE30 <= code <= 0xFE4F or (
+        0xFF00 <= code <= 0xFFEF or 0x20000 <= code <= 0x3FFFF
+    ):
+        return "han"
+    return "latin"
+
+
+def text_runs(text: str, font: str) -> list[tuple[str, str]]:
+    """Split text into (piece, font name), so mixed languages all show."""
+    scripts = [_script(c) for c in text]
+    # Chinese characters are drawn in the style of the language around them.
+    han = next((s for s in ("japanese", "korean") if s in scripts), "chinese")
+    runs: list[tuple[str, str]] = []
+    for char, script in zip(text, scripts):
+        name = {"latin": font, "han": han}.get(script, script)
+        if runs and (runs[-1][1] == name or char == " "):
+            runs[-1] = (runs[-1][0] + char, runs[-1][1])
+        else:
+            runs.append((char, name))
+    return runs
+
+
 @lru_cache(maxsize=64)
 def _text_mask(text: str, font: str, size_pct: int, w: int, h: int) -> np.ndarray:
     """Text drawn as large as the bar allows, centred."""
+    runs = text_runs(text, font)
+
+    def measure(size):
+        """Width, and how far the text reaches above and below the baseline."""
+        fonts = [_font(name, size) for _, name in runs]
+        boxes = [f.getbbox(piece, anchor="ls") for f, (piece, _) in zip(fonts, runs)]
+        width = sum(f.getlength(piece) for f, (piece, _) in zip(fonts, runs))
+        return fonts, width, min(b[1] for b in boxes), max(b[3] for b in boxes)
+
     size = max(4, round(h * size_pct / 100))
+    _, width, top, bottom = measure(size)
+    room = min(w * 0.92 / max(1, width), h * 0.92 / max(1, bottom - top), 1)
+    fonts, width, top, bottom = measure(max(4, int(size * room)))
     canvas = Image.new("L", (w, h), 0)
     draw = ImageDraw.Draw(canvas)
-    box = draw.textbbox((0, 0), text, font=_font(font, size))
-    room = min(w * 0.92 / max(1, box[2] - box[0]), h * 0.92 / max(1, box[3] - box[1]), 1)
-    chosen = _font(font, max(4, int(size * room)))
-    draw.text((w / 2, h / 2), text, font=chosen, fill=255, anchor="mm")
+    x, baseline = (w - width) / 2, h / 2 - (top + bottom) / 2
+    for used, (piece, _) in zip(fonts, runs):
+        draw.text((x, baseline), piece, font=used, fill=255, anchor="ls")
+        x += used.getlength(piece)
     return np.asarray(canvas, np.float32) / 255
 
 
