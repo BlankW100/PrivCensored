@@ -6,6 +6,8 @@ FaceDetector, so the same tracking follows both through a video.
 """
 from __future__ import annotations
 
+import threading
+
 import cv2
 import numpy as np
 
@@ -20,12 +22,37 @@ CHESTS = ("breasts", "male_chest")
 # Things the model knows that are not 18+, but get mistaken for it: faces, feet,
 # armpits, bellies and covered parts.
 _HARMLESS = [i for i in range(18) if i not in _CLASSES]
-# NudeNet's larger model, about 100 MB. Used for checking if the user added it.
-BIG_MODEL = "640m.onnx"
+# NudeNet's larger model. It helps to find parts and checks them, if chosen.
+BIG_MODEL = "nudenet_640m.onnx"
 
 
 def has_big_model() -> bool:
     return (MODELS / BIG_MODEL).is_file()
+
+
+class _BigNet:
+    """The larger model takes a few hundred MB, so there is only one, shared by
+    all searches. They take turns."""
+
+    _lock = threading.Lock()
+    _nets: dict[tuple, _BigNet] = {}
+
+    def __init__(self, gpu: bool):
+        self._net, self._turn = Net(BIG_MODEL, gpu), threading.Lock()
+
+    def run(self, blob: np.ndarray, whole: bool = False):
+        with self._turn:
+            return self._net.run(blob, whole)
+
+    @classmethod
+    def get(cls, gpu: bool) -> _BigNet:
+        path = MODELS / BIG_MODEL
+        key = (path, path.stat().st_mtime, gpu)
+        with cls._lock:
+            if key not in cls._nets:
+                cls._nets.clear()
+                cls._nets[key] = cls(gpu)
+            return cls._nets[key]
 
 
 def same_sort(a: str, b: str) -> bool:
@@ -77,7 +104,8 @@ def pair_chests(parts: list[Face]) -> list[tuple[Face, Face | None]]:
 class BodyDetector:
     sure = 0.55  # a single sighting this confident is believed
 
-    def __init__(self, face_threshold: float = 0.6, light: bool = False, gpu: bool = False):
+    def __init__(self, face_threshold: float = 0.6, light: bool = False, gpu: bool = False,
+                 large: bool = False):
         # Shares the sensitivity slider. A miss is worse than a false match here,
         # and this model gives lower scores than the face model.
         self.threshold = float(np.clip(face_threshold * 0.45, 0.12, 0.6))
@@ -85,11 +113,10 @@ class BodyDetector:
         self._frames = 0
         self._net = Net("nudenet_320n.onnx", gpu)
         self._gpu = gpu
-        self._big: Net | None = None  # loaded when first needed
-        self._big_failed = not has_big_model()
+        self._big_failed = not (large and has_big_model())
 
     def _scan(self, frame: np.ndarray, box, least: float, size: int = 320, mirror: bool = False,
-              whole: bool = False, net: Net | None = None):
+              whole: bool = False, net: Net | _BigNet | None = None):
         """Search one square crop, given as (x, y, side) in the frame.
 
         Returns the parts, and the faces as (x, y, female score, male score).
@@ -194,8 +221,12 @@ class BodyDetector:
         spots = lambda size: [0] if size <= side else [0, (size - side) // 2, size - side]
         return [(x, y, side) for y in spots(height) for x in spots(width)]
 
-    def _search(self, frame: np.ndarray, scans, least: float) -> list[Face]:
+    def _search(self, frame: np.ndarray, scans, least: float, big: bool = True) -> list[Face]:
         parts, faces = [], []
+        if big:
+            whole = (0, 0, max(frame.shape[:2]))
+            found = self._with_big(lambda net: self._scan(frame, whole, self.threshold, 640, whole=True, net=net))
+            parts, faces = map(list, found or ([], []))
         for box, size, mirror in scans:
             more, seen = self._scan(frame, box, least, size, mirror, whole=True)
             parts += more
@@ -229,7 +260,8 @@ class BodyDetector:
         scans = [((0, 0, max(frame.shape[:2])), 320 if self.light else 480, self._frames % 2 == 0)]
         if not self.light:
             scans.append((tiles[self._frames % len(tiles)], 320, False))
-        return self._search(frame, scans, least)
+        # The larger model is slow, so in videos it looks at every fourth picture.
+        return self._search(frame, scans, least, big=self._frames % 4 == 1)
 
     def confirm(self, frame: np.ndarray, part: Face) -> bool:
         """Look again from several distances. Real parts are recognised in most
@@ -242,7 +274,7 @@ class BodyDetector:
         ]
         return sum(v >= 0.1 for v in views) >= 3 and sum(sorted(views)[1:]) / 3 >= 0.9 * self.threshold
 
-    def _view(self, frame: np.ndarray, part: Face, zoom: float, mirror: bool, net: Net | None = None) -> float:
+    def _view(self, frame: np.ndarray, part: Face, zoom: float, mirror: bool, net: _BigNet | None = None) -> float:
         """How sure the model is about this part, seen in a crop `zoom` times its size."""
         size = max(part.box_w, part.box_h)
         side = round(max(size * zoom, 40))
@@ -255,15 +287,19 @@ class BodyDetector:
         ), default=0.0)
 
     def _ask_big_model(self, frame: np.ndarray, part: Face) -> bool | None:
+        """The larger model is surest when it sees much of what is around."""
+        views = self._with_big(lambda net: [self._view(frame, part, zoom, False, net) for zoom in (7, 10)])
+        return None if views is None else sum(views) / 2 >= 0.9 * self.threshold
+
+    def _with_big(self, work):
+        """Do something with the larger model. None if it is not there or not chosen."""
         if self._big_failed:
             return None
         try:
-            self._big = self._big or Net(BIG_MODEL, self._gpu)
-            views = [self._view(frame, part, zoom, False, self._big) for zoom in (3, 6)]
+            return work(_BigNet.get(self._gpu))
         except Exception:  # a broken or different file: go on without it
-            self._big_failed, self._big = True, None
+            self._big_failed = True
             return None
-        return max(views) >= self.threshold
 
     def look_near(self, frame: np.ndarray, part: Face, _angle: float) -> Face | None:
         side = round(max(part.box_w, part.box_h, 40) * 4)

@@ -29,11 +29,13 @@ python3 -m venv .venv
   Chests can get one box over both breasts, a box on each, or small nipple covers.
 - Follows each person through a video, and lets you leave chosen people visible.
 - Gives every file its own look. One button copies a look to all files.
-- Searches for faces and for 18+ parts separately. Tick only what you need, and only that
+- Searches for faces and for 18+ parts separately. Turn on only what you need with the
+  two large buttons at the top right, and only that
   search runs.
 - Keeps searching at full speed while minimised, and keeps the PC awake while it is busy.
 - Searches several videos at once in the background, while you work on other files. You choose
   how much of the PC it may use.
+- Lets you choose between fast and accurate models, from a menu or the options page.
 - Plays videos in the preview with the censoring on, at 0.5x to 4x speed (no sound).
   Click or drag the timeline to any moment, or skip 5 seconds with the arrow keys.
 - Leaves out metadata such as location, device and dates. Originals are never changed.
@@ -85,33 +87,46 @@ of the picture (or use the middle button) to move around. Scroll out to see ever
 F11, the **Full screen** button or a double-click on an empty part shows only the picture. Esc
 goes back.
 
-## Fewer mistakes in the 18+ search
+## Choose a model: fast or accurate
 
-Every match is looked at again from several distances and dropped if it is only recognised in
-a few of them, or if it is more likely a foot, an armpit, a belly or something covered.
+The **Model** button at the bottom left switches with one click. **Options...** shows the same
+choices with explanations. They are remembered, and used for files searched from then on.
+Press **Search again** to repeat a finished file with another model.
 
-NudeNet also has a larger model, which its makers trained at a higher resolution. It is about
-100 MB, so it is not included. To use it, download `640m.onnx` from the
-[NudeNet page](https://github.com/notAI-tech/NudeNet), put it in `privcensored/models/` and
-restart the app. It then has the last word on every match. This is slower.
+**Detector**, for videos. Photos always get the full search.
 
-## Speed and power
+| | How it looks | Use it for |
+|---|---|---|
+| Light | YuNet, with CenterFace for second opinions, 12 to 24 times a second | Slower PCs, clear faces. Fastest |
+| Standard | Both models together, 12 to 24 times a second | Masks, difficult angles. The default |
+| Thorough | Both models on every frame | Very fast movement. Slowest |
+
+**18+ body parts.** Every match is checked again before it is believed, and dropped if it looks
+more like a foot, an armpit, a belly or something covered.
+
+| | How it works | Use it for |
+|---|---|---|
+| Small | NudeNet 320n finds parts and checks them from several distances | Everyday use. The default |
+| Large | NudeNet 640m also searches, and has the last word | Files that matter. Several times slower |
+
+How they did on small home-made tests: 57 altered copies of three artworks (114 breasts to
+find) and 236 altered ordinary pictures. Real photos and videos will differ.
+
+| | Found | Ordinary pictures with a false match |
+|---|---|---|
+| Without the check (0.8 and older) | 81% | 43 (18%) |
+| Small | 76% | 4 (2%) |
+| Large | 82% | 5 (2%), all of one blurred shirt |
+
+**Use graphics card**, also in Options (Windows, off by default, experimental), moves the
+heaviest model to a DirectX 12 graphics card. The app tests the card first, and uses it only if
+the results are right and faster.
+
+## Power
 
 **Power** sets how much of the processor a search may use: Low (a quarter), Medium (half,
 the default), High or Full. It can be changed during a search. More power also takes more
 memory: with 1080p videos about 1 GB at 4 threads, 2 to 2.5 GB at 8 and up to 4 GB at 12.
-
-**Detector** sets how closely videos are examined. Photos always get the full search.
-
-| | How it looks | Use it for |
-|---|---|---|
-| Light | YuNet, with CenterFace for second opinions, 12 to 24 times a second | Slower PCs, clear faces |
-| Standard | Both models together, 12 to 24 times a second | Masks, difficult angles |
-| Thorough | Both models on every frame | Very fast movement |
-
-**Use graphics card** (Windows, off by default, experimental) moves the heaviest model to a
-DirectX 12 graphics card. The app tests the card first, and uses it only if the results are
-right and faster. **Search this video again** repeats a search with other settings.
 
 ## Privacy label
 
@@ -189,7 +204,7 @@ PrivCensored is free software under the **GNU AGPL-3.0** (see `LICENSE`). Versio
 |---|---|
 | [YuNet](https://github.com/opencv/opencv_zoo) face model | MIT, `privcensored/models/YUNET_LICENSE` |
 | [CenterFace](https://github.com/Star-Clouds/CenterFace) face model | MIT, `privcensored/models/CENTERFACE_LICENSE` |
-| [NudeNet](https://github.com/notAI-tech/NudeNet) 18+ model | AGPL-3.0, `privcensored/models/NUDENET_NOTICE` |
+| [NudeNet](https://github.com/notAI-tech/NudeNet) 18+ models | AGPL-3.0, `privcensored/models/NUDENET_NOTICE` |
 | [Noto Emoji](https://github.com/googlefonts/noto-emoji) images | `privcensored/emoji/LICENSE` |
 | Qt for Python | LGPL |
 | PyAV, with FFmpeg and x264 | BSD, with GPL parts |

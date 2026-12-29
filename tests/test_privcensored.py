@@ -805,7 +805,7 @@ def test_a_foot_is_not_a_body_part():
 def test_a_broken_big_model_is_ignored(monkeypatch, tmp_path):
     from privcensored import body, engine
 
-    (tmp_path / "640m.onnx").write_bytes(b"not a model")
+    (tmp_path / body.BIG_MODEL).write_bytes(b"not a model")
     detector = BodyDetector()
     for module in (body, engine):
         monkeypatch.setattr(module, "MODELS", tmp_path)
@@ -814,3 +814,14 @@ def test_a_broken_big_model_is_ignored(monkeypatch, tmp_path):
     part.kind = "breasts"
     assert body.has_big_model() and detector._ask_big_model(np.zeros((80, 80, 3), np.uint8), part) is None
     assert detector._big_failed
+
+
+
+def test_the_large_model_is_shipped_and_optional():
+    from privcensored.body import has_big_model
+
+    assert has_big_model()
+    blank = np.full((240, 320, 3), 120, np.uint8)
+    detector = BodyDetector(large=True)
+    assert detector.detect_photo(blank) == [] and not detector._big_failed
+    assert BodyDetector()._big_failed, "the small model is the default"

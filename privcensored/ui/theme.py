@@ -19,6 +19,10 @@ QPushButton:disabled { color: #767e85; background: #2a2e32; }
 QPushButton#primary { background: #23776c; border-color: #37a597; font-weight: 600; color: #ffffff; }
 QPushButton#primary:hover { background: #2a887b; }
 QPushButton#primary:disabled { background: #2a2e32; border-color: #4b535a; color: #767e85; }
+QPushButton#mainswitch { font-size: 14px; font-weight: 600; border-width: 2px; color: #a3abb2; }
+QPushButton#mainswitch:checked { background: #23776c; border-color: #4cc2b2; color: #ffffff; }
+QPushButton#mainswitch:hover { border-color: #6fd8ca; }
+QPushButton#mainswitch:focus { border-color: #ffffff; }
 QListWidget, QLineEdit { background: #1b1e21; border: 1px solid #4b535a; border-radius: 6px; padding: 4px; }
 QListWidget:focus, QLineEdit:focus { border-color: #6fd8ca; }
 QListWidget::item { padding: 6px; border-radius: 4px; }

@@ -7,12 +7,11 @@ from pathlib import Path
 from PySide6.QtCore import QSize, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
-    QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
+    QColorDialog, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
     QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout,
     QWidget,
 )
 
-from ..body import has_big_model
 from ..effects import (
     BODY_REGIONS, CHEST_STYLES, EFFECTS, EMOJI_DIR, FONTS, LEVEL_NAMES, RANDOM_EMOJI, REGIONS, Layer, emoji_names, load_picture,
     privacy_level, wants_body, wants_faces,
@@ -70,6 +69,19 @@ class LayerPanel(QFrame):
         root = QVBoxLayout(self)
         root.setSpacing(8)
 
+        # What to censor comes first: it is the main choice.
+        root.addWidget(self._heading("What to censor"))
+        switches = QHBoxLayout()
+        self.face_box = self._switch("Faces", "Turn off to skip the search for faces, which saves time")
+        self.face_box.clicked.connect(self._faces_clicked)
+        self.body_box = self._switch(
+            "18+ body parts", "Finds visibly nude breasts, genitals and buttocks. Covered ones are ignored"
+        )
+        self.body_box.clicked.connect(self._body_clicked)
+        switches.addWidget(self.face_box)
+        switches.addWidget(self.body_box)
+        root.addLayout(switches)
+
         row = QHBoxLayout()
         self.preset_box = QComboBox()
         self.preset_box.setAccessibleName("Preset")
@@ -105,18 +117,6 @@ class LayerPanel(QFrame):
         root.addLayout(buttons)
 
         self.aside: dict[int, list[Layer]] = {}  # face layers of files with faces turned off
-        root.addWidget(self._heading("Search for (each one works on its own)"))
-        self.face_box = QCheckBox("Faces")
-        self.face_box.setToolTip("Turn off to skip the search for faces, which saves time")
-        self.face_box.clicked.connect(self._faces_clicked)
-        root.addWidget(self.face_box)
-        self.body_box = QCheckBox("Exposed 18+ body parts")
-        self.body_box.setToolTip("Finds visibly nude breasts, genitals and buttocks. Covered ones are ignored.\n"
-                                 + ("Every match is checked by the large NudeNet model" if has_big_model() else
-                                    "For fewer mistakes, add the large NudeNet model: see the README"))
-        self.body_box.clicked.connect(self._body_clicked)
-        root.addWidget(self.body_box)
-
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -149,6 +149,17 @@ class LayerPanel(QFrame):
         label = QLabel(text)
         label.setObjectName("heading")
         return label
+
+    @staticmethod
+    def _switch(name: str, tip: str) -> QPushButton:
+        """A large button that shows whether it is on."""
+        button = QPushButton(objectName="mainswitch", checkable=True)
+        button.setAccessibleName(name)
+        button.setToolTip(tip)
+        button.setFixedHeight(58)
+        button.toggled.connect(lambda on: button.setText(f"{name}\n{'\u2713 On' if on else 'Off'}"))
+        button.setText(f"{name}\nOff")
+        return button
 
     @property
     def current(self) -> Layer | None:

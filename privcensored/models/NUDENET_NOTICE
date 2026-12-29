@@ -1,3 +1,5 @@
 NudeNet 3.4.2 detector (nudenet_320n.onnx), unmodified
 https://github.com/notAI-tech/NudeNet
 Licence: GNU AGPL-3.0, see LICENSE in the root of this repository.
+nudenet_640m.onnx is NudeNet's 640m model. Its weights are stored in half precision to halve
+the file size, and are turned back to full precision when it is loaded.

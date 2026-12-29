@@ -48,6 +48,7 @@ class SearchSetup(NamedTuple):
     rate: float = 0  # moments per second, 0 for every frame
     light: bool = False
     gpu: bool = False
+    large: bool = False  # the larger 18+ model checks every match
 
 
 DETECTORS = {
@@ -441,7 +442,7 @@ class Tracker:
         if face.second >= 0.5:
             track.checked += 1
             track.confirmed += 1
-        elif count <= 3 or count in (6, 12, 25, 50, 100, 200):
+        elif count <= 3 or (count in (6, 12, 25, 50, 100, 200) and not (face.kind != "face" and track.confirmed > 2)):
             track.checked += 1
             track.confirmed += self.detector.confirm(frame, face)
 
@@ -726,8 +727,10 @@ class _Make:
     setup: SearchSetup
 
     def __call__(self) -> FaceDetector | BodyDetector:
-        detector = FaceDetector if self.kind == "face" else BodyDetector
-        return detector(self.threshold, self.setup.light, self.setup.gpu)
+        setup = self.setup
+        if self.kind == "face":
+            return FaceDetector(self.threshold, setup.light, setup.gpu)
+        return BodyDetector(self.threshold, setup.light, setup.gpu, setup.large)
 
 
 def _look_ahead(reader: VideoReader, tracker: Tracker, rate: float, helper, cancelled):

@@ -11,8 +11,8 @@ import cv2
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from .. import __version__
@@ -27,9 +27,10 @@ from ..media import (
     export_suffix, is_image, load_image, output_path, shrink,
 )
 from ..power import POWER_LEVELS, searches_for, slots, stay_awake, threads_for
-from ..tracking import DETECTORS, Analysis, SearchSetup, join, make_thumb
+from ..tracking import Analysis, join, make_thumb
 from .export_worker import ExportWorker, Job
 from .layer_panel import LayerPanel, copy_look
+from .options import ModelButton, Options
 from .people_strip import Card, PeopleStrip
 from .player import VIEW_SIDE, Player
 from .preview import Cover, Preview
@@ -201,26 +202,18 @@ class MainWindow(QMainWindow):
         box.addLayout(row)
         self.power_text = QLabel(objectName="hint")
         box.addWidget(self.power_text)
+        self.options = Options(self.settings, self)
+        self.options.gpu.clicked.connect(self._gpu_clicked)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Detector"))
-        self.detectors = self._option("detector", DETECTORS)
-        if not self.settings.contains("detector"):
-            self.detectors.setCurrentText("Standard")
-        self.detectors.setToolTip(
-            "Light: fastest, one main model per picture. For slower PCs and clear faces\n"
-            "Standard: two models together, best for masks and difficult angles\n"
-            "Thorough: the same on every single frame. Slowest, for very fast movement\n"
-            "For videos added from now on. Photos always get the full search"
-        )
-        row.addWidget(self.detectors, 1)
+        row.addWidget(QLabel("Model"))
+        self.model_button = ModelButton(self.options)
+        row.addWidget(self.model_button, 1)
         box.addLayout(row)
-        self.gpu = QCheckBox("Use graphics card")
-        self.gpu.setToolTip("Tests your graphics card first. It is used only if it is correct and faster")
-        self.gpu.setChecked(self.settings.value("gpu", False, type=bool))
-        self.gpu.clicked.connect(self._gpu_clicked)
-        box.addWidget(self.gpu)
-        self.again_button = QPushButton("Search this video again")
-        self.again_button.setToolTip("With the detector chosen above. Your choices are kept where they still fit")
+        options_button = QPushButton("Options...")
+        options_button.clicked.connect(self.options.open)
+        box.addWidget(options_button)
+        self.again_button = QPushButton("Search again")
+        self.again_button.setToolTip("With the model chosen above. Your choices are kept where they still fit")
         self.again_button.clicked.connect(self._detect_again)
         box.addWidget(self.again_button)
         self._show_power()
@@ -477,8 +470,11 @@ class MainWindow(QMainWindow):
         """Find what is still missing for the open photo's look."""
         file = self.file
         for kind in file.missing:
-            detector = FaceDetector if kind == "face" else BodyDetector
-            found = self._numbered(detector(file.threshold).detect_photo(self.frame), file.faces)
+            if kind == "face":
+                detector = FaceDetector(file.threshold)
+            else:
+                detector = BodyDetector(file.threshold, large=self.options.large)
+            found = self._numbered(detector.detect_photo(self.frame), file.faces)
             file.faces, file.done = file.faces + found, file.done | {kind}
             file.undo.clear()
             file.thumbs.update({face.person: make_thumb(self.frame, face) for face in found})
@@ -683,7 +679,7 @@ class MainWindow(QMainWindow):
         if self.frame is None:
             return
         if not (wants_faces(file.layers) or wants_body(file.layers)):
-            self.people.show_text("Nothing to search for. Tick Faces or 18+ body parts on the right.")
+            self.people.show_text("Nothing to search for. Turn on Faces or 18+ body parts at the top right.")
         elif not self.reader:
             cards = [
                 Card(f.person, _name(f.kind, n, f.manual), file.thumbs.get(f.person), f.enabled, f.manual)
@@ -753,14 +749,11 @@ class MainWindow(QMainWindow):
         self._show_power()
         self._search_next()
 
-    def _setup(self) -> SearchSetup:
-        return self.detectors.currentData()._replace(gpu=self.gpu.isChecked())
-
     def _gpu_clicked(self, on: bool) -> None:
         self.settings.setValue("gpu", on)
         if on and not self.gpu_tester:
-            self.gpu.setEnabled(False)
-            self.gpu.setText("Testing graphics card...")
+            self.options.gpu.setEnabled(False)
+            self.options.gpu.setText("Testing graphics card...")
             self.gpu_tester = GpuTestWorker()
             self.gpu_tester.ready.connect(self._gpu_tested)
             self.gpu_tester.start()
@@ -768,12 +761,12 @@ class MainWindow(QMainWindow):
     def _gpu_tested(self, test) -> None:
         self.gpu_tester.wait()
         self.gpu_tester = None
-        self.gpu.setText("Use graphics card")
-        self.gpu.setEnabled(True)
-        self.gpu.setChecked(test.usable)
+        self.options.gpu.setText("Use graphics card")
+        self.options.gpu.setEnabled(True)
+        self.options.gpu.setChecked(test.usable)
         self.settings.setValue("gpu", test.usable)
         text = test.text + (" It is used for videos you search from now on." if test.usable else "")
-        QMessageBox.information(self, "PrivCensored", text)
+        QMessageBox.information(self.options if self.options.isVisible() else self, "PrivCensored", text)
 
     def _search_next(self) -> None:
         """Start as many searches as allowed, the open video first."""
@@ -789,7 +782,7 @@ class MainWindow(QMainWindow):
             # Everything else is fastest when OpenCV does that.
             cv2.setNumThreads(1 if waiting else -1)
         for file, kind in waiting[: max(0, searches_for(slots.limit) - len(self.searchers))]:
-            searcher = AnalysisWorker(file.path, kind, file.threshold, self._setup())
+            searcher = AnalysisWorker(file.path, kind, file.threshold, self.options.setup())
             self.searchers[file.path, kind] = searcher
             searcher.progress.connect(self._on_search_progress)
             searcher.ready.connect(self._on_search_done)
@@ -810,6 +803,8 @@ class MainWindow(QMainWindow):
     def _finished_search(self) -> AnalysisWorker | None:
         """The search that sent this signal, unless it was stopped meanwhile."""
         searcher = self.sender()
+        if searcher is None:  # it was stopped a moment ago
+            return
         if self.searchers.get((searcher.path, searcher.kind)) is not searcher:
             return None
         searcher.wait()
@@ -834,6 +829,8 @@ class MainWindow(QMainWindow):
 
     def _on_search_progress(self, _percent: int) -> None:
         searcher = self.sender()
+        if searcher is None:  # it was stopped a moment ago
+            return
         file = self._file_for(searcher.path)
         if file and self.searchers.get((searcher.path, searcher.kind)) is searcher:
             self._show_status(file)
@@ -886,13 +883,13 @@ class MainWindow(QMainWindow):
         self.follower.start()
 
     def _on_follow_failed(self, text: str) -> None:
-        if self.sender() is self.follower:
+        if self.follower and self.sender() is self.follower:
             self.follower = None
             self._update_state(info=False)
             self._say(f"The box could not be followed: {text}", warn=True)
 
     def _on_followed(self, faces: dict, thumb) -> None:
-        if self.sender() is not self.follower:
+        if not self.follower or self.sender() is not self.follower:
             return
         self.follower.wait()
         self.follower = None
@@ -976,7 +973,7 @@ class MainWindow(QMainWindow):
         self.player.start()
 
     def _on_play_frame(self, picture, time: float, faces: list) -> None:
-        if self.sender() is not self.player:
+        if not self.player or self.sender() is not self.player:
             return
         self.time = time
         self.preview.set_frame(picture, faces, [], False)
@@ -1082,7 +1079,7 @@ class MainWindow(QMainWindow):
         self.original.setEnabled(self.frame is not None)
         self.add_button.setEnabled(not busy)
         self.remove_button.setEnabled(bool(self.media) and not busy)
-        self.again_button.setEnabled(self.reader is not None and not busy)
+        self.again_button.setEnabled(self.file is not None and not busy)
         self.export_all_button.setVisible(not busy)
         self.export_all_button.setEnabled(len(self.media) > 1)
         self.export_button.setText("Cancel" if busy else "Export this file...")
@@ -1168,7 +1165,7 @@ class MainWindow(QMainWindow):
                 f.path, copy_look(f.layers), f.threshold, self._suffix(f), f.missing, f.faces,
                 f.analysis and replace(f.analysis), f.outdated,
                 {kind: self.searchers[f.path, kind] for kind in f.missing if (f.path, kind) in self.searchers},
-                self._setup(),
+                self.options.setup(),
             )
             for f in files
         ]
