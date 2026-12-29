@@ -34,6 +34,9 @@ class FakeDetector:
     def look_near(self, *_):
         return None
 
+    def confirm(self, *_):
+        return True
+
 
 def always(face):
     return lambda _time: [face]
@@ -596,3 +599,48 @@ def test_mislabelled_chest_is_covered_unless_clearly_male():
 def test_chest_label_may_flip_between_video_frames():
     analysis = track(lambda i: [chest(100 + i, "breasts" if i % 3 == 0 else "male_chest")])
     assert len(analysis.people) == 1 and analysis.people[0].kind == "breasts"
+
+
+# --- losing sight of a face, and things that are not faces ---
+
+
+def moving_texture(i):
+    import cv2
+
+    rng = np.random.default_rng(3)
+    texture = cv2.resize(rng.integers(0, 255, (12, 12, 3), np.uint8), (60, 60), interpolation=cv2.INTER_CUBIC)
+    picture = np.full((240, 480, 3), 90, np.uint8)
+    picture[90:150, 60 + i * 2 : 120 + i * 2] = texture
+    return picture
+
+
+def test_cover_follows_a_face_after_detection_is_lost():
+    def seen(i):
+        face = Face.from_box(60 + i * 2, 90, 60, 60)
+        face.score = 0.9
+        return [face] if 40 <= i < 50 else []
+
+    analysis = track(seen, frames=140, pictures=moving_texture)
+    person, = analysis.people
+    for i in (5, 20, 70, 100):  # up to two seconds before and after
+        assert person.faces[i].centre[0] == pytest.approx(90 + i * 2, abs=8)
+    assert 135 not in person.faces, "but not forever"
+
+
+def test_a_match_the_second_model_rejects_is_dropped():
+    class Doubting(FakeDetector):
+        def confirm(self, *_):
+            return False
+
+    tracker = Tracker(Doubting(lambda i: [walking(i)]))
+    for i in range(30):
+        tracker.add_frame(i / 25, np.zeros((240, 480, 3), np.uint8))
+    assert tracker.finish().people == []
+
+
+def test_confirm_asks_the_other_model(monkeypatch, frame, face):
+    detector = FaceDetector()
+    monkeypatch.setattr(detector, "_scan_center", lambda *_: [])
+    assert not detector.confirm(frame, face)
+    face.second = 0.8
+    assert detector.confirm(frame, face)
