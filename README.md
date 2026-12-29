@@ -25,15 +25,17 @@ python3 -m venv .venv
   including sideways and upside-down faces in photos.
 - Follows each person through a video, and lets you leave chosen people visible.
 - Gives every file its own look. One button copies a look to all files.
-- Plays videos in the preview with the censoring on (no sound in the preview).
+- Searches videos in the background, one after another, while you work on other files.
+- Plays videos in the preview with the censoring on, at 0.5x to 4x speed (no sound).
+  Click or drag the timeline to any moment, or skip 5 seconds with the arrow keys.
 - Leaves out metadata such as location, device and dates. Originals are never changed.
 
 | Style | Settings |
 |---|---|
 | Mosaic | Blocks across the face; square, hexagon or dot blocks |
-| Bar / solid cover | Your own text, font, colours, rounded corners |
+| Bar / solid cover | Your own text (including Chinese, Japanese and Korean), font, colours, rounded corners |
 | Glitch | Safe (replaces the face) or real (distorts it); moving or frozen |
-| Emoji / own image | Size, tilt, position. Own images are cut to a square |
+| Emoji / own image | Size, tilt, position. "Upload own image..." is in the preset, style and emoji lists; images are cut to a square |
 | Blur | Strength |
 
 Every style also has opacity, size, tilt and position. Styles can be stacked and
@@ -110,7 +112,7 @@ python -m pytest
 
 - [x] Stage 1: app window, photos, videos, all styles, export with sound
 - [x] Stage 2: tracking with look-ahead, per-person choices and fixes in videos
-- [ ] Stage 3: voice changer and word bleeping for uploaded videos
+- [ ] Stage 3: voice changer and word bleeping (several languages) for uploaded videos
 - [ ] Stage 4: live camera, screen recording and OBS output
 
 ## Credits
