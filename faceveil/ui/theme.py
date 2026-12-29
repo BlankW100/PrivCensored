@@ -1,0 +1,60 @@
+"""Dark theme: a palette for the standard controls plus a few style rules."""
+from PySide6.QtGui import QColor, QPalette
+
+LEVEL_COLORS = {3: "#2f7d52", 2: "#8f6210", 1: "#b0433c", 0: "#4a5158"}
+
+STYLE = """
+QFrame#panel { background: #23272b; border-radius: 8px; }
+QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: 0; }
+QLabel#heading { font-weight: 600; color: #ffffff; }
+QLabel#hint { color: #a3abb2; }
+QLabel#hint[warn="true"] { color: #f2b85c; }
+QPushButton {
+    background: #343a40; border: 1px solid #4b535a; border-radius: 6px; padding: 6px 10px;
+}
+QPushButton:hover { background: #3e454c; }
+QPushButton:checked { background: #1f5f58; border-color: #37a597; }
+QPushButton:focus { border-color: #6fd8ca; }
+QPushButton:disabled { color: #767e85; background: #2a2e32; }
+QPushButton#primary { background: #23776c; border-color: #37a597; font-weight: 600; color: #ffffff; }
+QPushButton#primary:hover { background: #2a887b; }
+QPushButton#primary:disabled { background: #2a2e32; border-color: #4b535a; color: #767e85; }
+QListWidget, QLineEdit { background: #1b1e21; border: 1px solid #4b535a; border-radius: 6px; padding: 4px; }
+QListWidget:focus, QLineEdit:focus { border-color: #6fd8ca; }
+QListWidget::item { padding: 6px; border-radius: 4px; }
+QListWidget::item:selected { background: #1f5f58; color: #ffffff; }
+QSlider { min-height: 20px; }
+QSlider::groove:horizontal { height: 4px; background: #4b535a; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #37a597; border-radius: 2px; }
+QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #e6e8ea; }
+QSlider::handle:horizontal:focus { background: #6fd8ca; }
+QProgressBar { background: #1b1e21; border: 1px solid #4b535a; border-radius: 6px; text-align: center; }
+QProgressBar::chunk { background: #23776c; border-radius: 5px; }
+QScrollBar:vertical { background: transparent; width: 10px; }
+QScrollBar::handle:vertical { background: #4b535a; border-radius: 5px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {
+    background: transparent; height: 0;
+}
+"""
+
+
+def dark_palette() -> QPalette:
+    palette = QPalette()
+    role = QPalette.ColorRole
+    for name, color in {
+        role.Window: "#1b1e21", role.WindowText: "#e6e8ea", role.Base: "#1b1e21",
+        role.AlternateBase: "#23272b", role.Text: "#e6e8ea", role.Button: "#343a40",
+        role.ButtonText: "#e6e8ea", role.ToolTipBase: "#343a40", role.ToolTipText: "#e6e8ea",
+        role.PlaceholderText: "#8b949b", role.Highlight: "#23776c", role.HighlightedText: "#ffffff",
+        role.Link: "#6fd8ca",
+    }.items():
+        palette.setColor(name, QColor(color))
+    for name in (role.Text, role.ButtonText, role.WindowText):
+        palette.setColor(QPalette.ColorGroup.Disabled, name, QColor("#767e85"))
+    return palette
+
+
+def apply_theme(app) -> None:
+    app.setStyle("Fusion")
+    app.setPalette(dark_palette())
+    app.setStyleSheet(STYLE)
