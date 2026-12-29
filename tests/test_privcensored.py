@@ -12,20 +12,30 @@ from privcensored.effects import (
     EFFECTS, MEDIUM, NONE, REGIONS, STRONG, WEAK, Layer, apply_layers, emoji_names, privacy_level,
     region_areas,
 )
+from privcensored.tracking import Analysis, Tracker, analyse, follow_box
 from privcensored.media import (
     export_photo, export_suffix, export_video, load_image, make_zip, output_path, save_image,
 )
 
 
 class FakeDetector:
-    """Always reports the same face, except on the frames listed in `miss`."""
+    """Reports what `script(frame_number)` returns."""
 
-    def __init__(self, face, miss=()):
-        self.face, self.miss, self.calls = face, set(miss), 0
+    threshold = 0.6
 
-    def detect_video(self, _frame):
+    def __init__(self, script):
+        self.script, self.calls = script, 0
+
+    def detect_video(self, _frame, least=None):
         self.calls += 1
-        return [] if self.calls - 1 in self.miss else [self.face]
+        return self.script(self.calls - 1)
+
+    def look_near(self, *_):
+        return None
+
+
+def always(face):
+    return lambda _time: [face]
 
 
 @pytest.fixture
@@ -217,8 +227,9 @@ def test_video_export(tmp_path, face, name, audio):
     make_video(source, audio=audio)
     before = source.read_bytes()
     black = [Layer(effect="cover")]
-    # A dropout in the middle must stay covered.
-    counts = export_video(source, target, black, FakeDetector(face, miss=[5, 6]))
+    # Dropouts at the start and in the middle must stay covered.
+    analysis = analyse(source, FakeDetector(lambda i: [] if i in (0, 1, 5, 6) else [face]))
+    counts = export_video(source, target, black, analysis.faces_at)
     assert counts == (12, 12)
     assert source.read_bytes() == before
     with av.open(str(target)) as result:
@@ -237,12 +248,11 @@ def test_failure_leave_no_file(tmp_path, face):
     source = tmp_path / "in.mp4"
     make_video(source)
 
-    class Broken:
-        def detect_video(self, *_):
-            raise RuntimeError("model crashed")
+    def broken(_time):
+        raise RuntimeError("tracking crashed")
 
     with pytest.raises(RuntimeError):
-        export_video(source, tmp_path / "out.mp4", [Layer()], Broken())
+        export_video(source, tmp_path / "out.mp4", [Layer()], broken)
     assert [p.name for p in tmp_path.iterdir()] == ["in.mp4"]
 
 
@@ -250,20 +260,20 @@ def test_never_overwrites_the_original(tmp_path, face):
     source = tmp_path / "in.mp4"
     make_video(source)
     with pytest.raises(ValueError):
-        export_video(source, source, [Layer()], FakeDetector(face))
+        export_video(source, source, [Layer()], always(face))
 
 
 def test_mov_and_gif_and_sizes(tmp_path, face):
     source = tmp_path / "in.mp4"
     make_video(source, frames=25, size=(640, 480))
-    export_video(source, tmp_path / "a.mov", [Layer(effect="cover")], FakeDetector(face), 360)
+    export_video(source, tmp_path / "a.mov", [Layer(effect="cover")], always(face), 360)
     with av.open(str(tmp_path / "a.mov")) as result:
         stream = result.streams.video[0].codec_context
         assert (stream.width, stream.height) == (480, 360) and result.streams.audio
-    export_video(source, tmp_path / "small.mp4", [Layer()], FakeDetector(face), 1080)
+    export_video(source, tmp_path / "small.mp4", [Layer()], always(face), 1080)
     with av.open(str(tmp_path / "small.mp4")) as result:
         assert result.streams.video[0].codec_context.height == 480, "never enlarge"
-    counts = export_video(source, tmp_path / "a.gif", [Layer(effect="cover")], FakeDetector(face), 360)
+    counts = export_video(source, tmp_path / "a.gif", [Layer(effect="cover")], always(face), 360)
     assert counts[0] == pytest.approx(15, abs=1)
     with Image.open(tmp_path / "a.gif") as result:
         assert result.size == (480, 360) and result.n_frames >= 14
@@ -309,7 +319,7 @@ def turned(face, degrees):
 def test_bars_are_wide_and_thin(face):
     for region in ("eyes", "mouth"):
         bar = region_areas(face, Layer(region=region, effect="cover"))[0]
-        assert bar.w > 3 * bar.h
+        assert 3 < bar.w / bar.h < 5
 
 
 @pytest.mark.parametrize("degrees", [-150, -90, -40, 0, 25, 90, 170])
@@ -336,3 +346,101 @@ def test_own_image_is_cut_to_a_square(tmp_path, frame, face):
     layer = Layer(effect="image", image_path=str(path))
     assert apply_layers(frame, [face], [layer])[110, 150].tolist() == [0, 255, 0]
     assert privacy_level([layer]) == STRONG
+
+
+# --- tracking ---
+
+
+def track(script, frames=50, fps=25, pictures=None):
+    tracker = Tracker(FakeDetector(script))
+    blank = np.zeros((360, 640, 3), np.uint8)
+    for i in range(frames):
+        tracker.add_frame(i / fps, pictures(i) if pictures else blank)
+    return tracker.finish()
+
+
+def walking(i, start=100, speed=4, y=100):
+    face = Face.from_box(start + i * speed, y, 50, 60)
+    face.score = 0.9
+    return face
+
+
+def test_gap_is_filled_and_cover_starts_early():
+    analysis = track(lambda i: [walking(i)] if 10 <= i < 20 or 30 <= i < 40 else [])
+    assert len(analysis.people) == 1, "one person before and after the gap"
+    person = analysis.people[0]
+    assert person.first == 0 and person.last == 49  # half a second of margin, cut at the ends
+    middle = person.faces[25]
+    assert middle.centre[0] == pytest.approx(walking(25).centre[0], abs=2)
+
+
+def test_two_people_keep_their_numbers():
+    analysis = track(lambda i: [walking(i), walking(i, 500, -4, 200)])
+    assert [len(p.faces) for p in analysis.people] == [50, 50]
+    analysis.visible = frozenset({1})
+    faces = {f.person: f.enabled for f in analysis.faces_at(1.0)}
+    assert faces == {1: False, 2: True}
+
+
+def test_weak_matches_only_continue_a_track():
+    def script(i):
+        face = walking(i)
+        face.score = 0.9 if i < 10 else 0.4
+        noise = walking(0, 400, 0, 250)
+        noise.score = 0.4
+        return [face, noise]
+
+    analysis = track(script)
+    assert len(analysis.people) == 1
+    assert sum(f.score > 0 for f in analysis.people[0].faces.values()) == 50
+
+
+def test_new_scene_starts_new_people():
+    """Someone left visible must not pass that on to the next scene."""
+    def picture(i):
+        return np.full((360, 640, 3), 20 if i < 25 else 200, np.uint8)
+
+    analysis = track(lambda i: [walking(0)], pictures=picture)
+    assert analysis.cuts == [25] and len(analysis.people) == 2
+    assert analysis.people[0].last == 24 and analysis.people[1].first == 25
+
+
+def test_choices_survive_a_new_search():
+    old = track(lambda i: [walking(i), walking(i, 500, -4, 200)])
+    old.visible = frozenset({2})
+    drawn = old.add_drawn({3: walking(3)}, None)
+    new = track(lambda i: [walking(i, 300, 1, 20), walking(i), walking(i, 500, -4, 200)])
+    new.adopt(old)
+    kept = [p for p in new.people if p.number in new.visible]
+    assert len(kept) == 1 and kept[0].faces[0].y == pytest.approx(200, abs=3)
+    assert new.people[-1].drawn and new.people[-1].faces == drawn.faces
+
+
+def test_drawn_box_follows_the_picture(tmp_path):
+    rng = np.random.default_rng(3)
+    import cv2
+
+    texture = cv2.resize(rng.integers(0, 255, (12, 12, 3), np.uint8), (80, 80), interpolation=cv2.INTER_CUBIC)
+    path = tmp_path / "move.mp4"
+    with av.open(str(path), "w") as out:
+        v = out.add_stream("libx264", rate=25)
+        cc = v.codec_context
+        cc.width, cc.height, cc.pix_fmt = 480, 240, "yuv420p"
+        for i in range(50):
+            picture = np.full((240, 480, 3), 90, np.uint8)
+            picture[80:160, 40 + i * 4 : 120 + i * 4] = texture
+            out.mux(v.encode(av.VideoFrame.from_ndarray(picture, format="bgr24")))
+        out.mux(v.encode(None))
+    analysis = analyse(path, FakeDetector(lambda i: []))
+    faces, thumb = follow_box(path, analysis, 1.0, (140, 80, 80, 80))
+    assert thumb is not None
+    for i in (0, 25, 49):
+        assert faces[i].centre[0] == pytest.approx(80 + i * 4, abs=6)
+        assert faces[i].manual
+
+
+def test_removed_drawn_box_is_gone():
+    analysis = Analysis([0.0], [])
+    number = analysis.add_drawn({0: walking(0)}, None).number
+    analysis.remove(number)
+    assert analysis.faces_at(0.0) == []
