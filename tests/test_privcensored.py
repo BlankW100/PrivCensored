@@ -7,21 +7,22 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from privcensored.detector import Face, FaceDetector, HoldFilter, drop_unconfirmed, merge
+from privcensored.body import BodyDetector
+from privcensored.detector import Face, FaceDetector, HoldFilter, Nudge, drop_unconfirmed, mark_unsure, merge
 from privcensored.effects import (
-    EFFECTS, MEDIUM, NONE, REGIONS, STRONG, WEAK, Layer, apply_layers, emoji_names, privacy_level,
+    EFFECTS, FACE_REGIONS, MEDIUM, NONE, STRONG, WEAK, Layer, apply_layers, emoji_names, privacy_level,
     _text_mask, region_areas, text_runs,
 )
-from privcensored.tracking import Analysis, Tracker, analyse, follow_box
+from privcensored.tracking import Analysis, Tracker, analyse, follow_box, join
 from privcensored.media import (
-    export_photo, export_suffix, export_video, load_image, make_zip, output_path, save_image,
+    VideoReader, export_photo, export_suffix, export_video, load_image, make_zip, output_path, save_image,
 )
 
 
 class FakeDetector:
     """Reports what `script(frame_number)` returns."""
 
-    threshold = 0.6
+    threshold, sure = 0.6, 0.75
 
     def __init__(self, script):
         self.script, self.calls = script, 0
@@ -71,7 +72,7 @@ def make_video(path, frames=12, size=(320, 240), audio="aac", rate=25):
 # --- effects ---
 
 
-@pytest.mark.parametrize("region", REGIONS)
+@pytest.mark.parametrize("region", FACE_REGIONS)
 @pytest.mark.parametrize("effect", [e for e in EFFECTS if e != "image"])
 def test_effect_changes_the_face_and_nothing_far_away(frame, face, region, effect):
     before = frame.copy()
@@ -463,3 +464,90 @@ def test_every_language_draws_real_letters(text):
     rows, columns = np.where(drawn > 0.5)
     assert abs((rows.min() + rows.max()) / 2 - 40) < 5, "centred up and down"
     assert abs((columns.min() + columns.max()) / 2 - 200) < 8, "centred across"
+
+
+# --- changes by hand, body parts and doubtful faces ---
+
+
+def test_unsure_eyes_cover_the_whole_face(face):
+    import copy
+
+    other = copy.deepcopy(face)
+    other.points = other.points + [0, 45]  # nearly as good, eyes elsewhere
+    face.score, other.score = 0.8, 0.78
+    mark_unsure([face], [face, other])
+    assert face.unsure and region_areas(face, Layer(region="eyes", effect="cover"))[0].h > face.h
+    other.score = 0.6
+    mark_unsure([face], [face, other])
+    assert not face.unsure
+
+
+def test_padded_video_frames_are_readable(tmp_path):
+    """Widths the decoder pads used to crash the preview."""
+    path = tmp_path / "odd.mp4"
+    make_video(path, size=(606, 340))
+    frame = VideoReader(path).frame_at(0.1)
+    assert frame.shape == (340, 606, 3) and frame.flags["C_CONTIGUOUS"]
+
+
+def test_nudge_moves_along_the_heads_tilt(face):
+    layer = Layer(region="eyes", effect="cover")
+    before = region_areas(face, layer)[0]
+    face.adjust = {"eyes": Nudge(dx=0.5, sx=2, sy=0.5, turn=0.3), "mouth": Nudge(dy=9)}
+    after = region_areas(face, layer)[0]
+    assert after.cx - before.cx == pytest.approx(0.5 * face.box_w) and after.cy == pytest.approx(before.cy)
+    assert (after.w, after.h) == (pytest.approx(before.w * 2), pytest.approx(before.h / 2))
+    assert after.angle == pytest.approx(before.angle + 0.3)
+
+
+def test_nudge_in_a_video_covers_all_then_glides():
+    analysis = track(lambda i: [walking(i)])
+    analysis.set_nudge(1, "face", 0.4, Nudge(dx=1.0))
+    assert [analysis.faces_at(t)[0].adjust["face"].dx for t in (0.0, 1.9)] == [1.0, 1.0]
+    analysis.set_nudge(1, "face", 1.2, Nudge(dx=2.0))
+    assert analysis.faces_at(0.8)[0].adjust["face"].dx == pytest.approx(1.5)
+
+
+def test_undo_state_is_not_touched_by_later_changes():
+    analysis = track(lambda i: [walking(i)])
+    state = analysis.state()
+    analysis.set_nudge(1, "face", 0.4, Nudge(dx=1.0))
+    analysis.visible = analysis.visible | {1}
+    analysis.add_drawn({0: walking(0)}, None)
+    analysis.restore(state)
+    face, = analysis.faces_at(0.0)
+    assert face.enabled and not face.adjust
+
+
+def part(kind, x=100):
+    face = Face.from_box(x, 60, 40, 40)
+    face.kind, face.score = kind, 0.7
+    return face
+
+
+def test_layers_only_cover_their_own_kind(frame, face):
+    breast, chest = part("breasts", 230), part("male_chest", 20)
+    everything = [face, breast, chest]
+    only_face = apply_layers(frame, everything, [Layer(effect="cover")])
+    only_body = apply_layers(frame, everything, [Layer(region="body", effect="cover")])
+    only_genitals = apply_layers(frame, everything, [Layer(region="genitals", effect="cover")])
+    assert only_face[110, 150].max() == 0 and np.array_equal(only_face[80, 250], frame[80, 250])
+    assert only_body[80, 250].max() == 0 and np.array_equal(only_body[110, 150], frame[110, 150])
+    assert np.array_equal(only_body[80, 40], frame[80, 40]), "a bare male chest needs its own layer"
+    assert np.array_equal(only_genitals, frame)
+    assert privacy_level([Layer(region="body", effect="cover")]) == NONE
+
+
+def test_body_model_ignores_an_ordinary_picture():
+    detector = BodyDetector()
+    noise = np.random.default_rng(5).integers(90, 140, (400, 600, 3), np.uint8)
+    assert detector.detect_photo(noise) == []
+
+
+def test_body_parts_join_the_people_of_a_video():
+    faces = track(lambda i: [walking(i)])
+    faces.visible = frozenset({1})
+    parts = track(lambda i: [part("breasts", 100 + i), part("breasts", 170 + i), part("genitals", 135 + i)])
+    result = join(faces, (None, parts), None)
+    assert result.has_body and [p.kind for p in result.people].count("breasts") == 2
+    assert len({p.number for p in result.people}) == 4 and result.visible == {1}
