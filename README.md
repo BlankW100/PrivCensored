@@ -23,6 +23,7 @@ python3 -m venv .venv
 - Opens JPG, PNG, WebP, MP4, MOV, MKV, AVI and WebM, one at a time or by folder.
 - Covers the full face, the eyes or the mouth, and follows the tilt of the head,
   including sideways and upside-down faces in photos.
+- Follows each person through a video, and lets you leave chosen people visible.
 - Gives every file its own look. One button copies a look to all files.
 - Plays videos in the preview with the censoring on (no sound in the preview).
 - Leaves out metadata such as location, device and dates. Originals are never changed.
@@ -36,8 +37,16 @@ python3 -m venv .venv
 | Blur | Strength |
 
 Every style also has opacity, size, tilt and position. Styles can be stacked and
-saved as presets. In photos, click a face to leave it visible, or draw a box over
-one that was missed.
+saved as presets.
+
+## Choosing who is covered
+
+- **Photos:** click a face to leave it visible, or draw a box over one that was missed.
+- **Videos:** everyone found appears in a row under the video. Click a person there,
+  or in the picture, to cover or uncover them for the whole video. "Draw missed
+  face" follows a box you draw for up to 10 seconds each way, until it loses the
+  picture or the scene changes. Click a drawn box to remove it.
+- Press Delete to take the selected file off the list. The file itself is not deleted.
 
 ## Export
 
@@ -61,11 +70,12 @@ The label rates the current look, not whether every face was found.
 ## Known limits
 
 - No detector finds every face. **Watch each export before sharing it.**
-- In videos a face can show for a few frames before it is first detected. Covers
-  are held for 0.4 seconds when detection drops out, but proper tracking is
-  still to come.
-- Strongly tilted faces are found less reliably in videos than in photos, and
-  upside-down faces in videos are mostly missed.
+- A face that is never clearly seen is not covered. Covers start half a second
+  early and bridge gaps of up to a second, but only once a face has been found.
+- When people cross closely in front of each other, their numbers can swap. This
+  matters if one of them is left visible, so check those moments.
+- A person who leaves and comes back, or appears after a cut, counts as someone new.
+- Upside-down faces are found in photos but mostly missed in videos.
 - Faces in profile, looking down or partly hidden are often missed.
 - Mouth bars are sized for a closed or slightly open mouth. Raise the height for
   a wide-open one.
@@ -77,12 +87,15 @@ The label rates the current look, not whether every face was found.
 1. **Detect** (`detector.py`): the YuNet model scans each frame at several sizes, to
    catch both distant and close-up faces. It only understands fairly upright
    faces, so turned copies are searched too and the best match wins.
-2. **Place** (`effects.py`): five facial points give the head tilt and the eye and
-   mouth positions. The gap between the eyes acts as a ruler for bar sizes. If the points look wrong, an eye or mouth cover grows to the
+2. **Track** (`tracking.py`, videos): detections are linked into people, using weak
+   matches to bridge difficult frames. The whole video is searched first, so gaps
+   are filled from both sides and covers start before a face is first seen.
+3. **Place** (`effects.py`): five facial points give the head tilt and the eye and
+   mouth positions. Bar sizes follow the face box. If the points look wrong, an eye or mouth cover grows to the
    whole face.
-3. **Censor** (`effects.py`): each effect is drawn on an upright patch sized to the
+4. **Censor** (`effects.py`): each effect is drawn on an upright patch sized to the
    face, then rotated back into the frame.
-4. **Export** (`media.py`): frames are encoded to a temporary file that is renamed
+5. **Export** (`media.py`): frames are encoded to a temporary file that is renamed
    only when complete. If anything fails, the export stops, so an uncensored
    frame is never written.
 
@@ -96,7 +109,7 @@ python -m pytest
 ## Roadmap
 
 - [x] Stage 1: app window, photos, videos, all styles, export with sound
-- [ ] Stage 2: tracking with look-ahead, per-person choices and fixes in videos
+- [x] Stage 2: tracking with look-ahead, per-person choices and fixes in videos
 - [ ] Stage 3: voice changer and word bleeping for uploaded videos
 - [ ] Stage 4: live camera, screen recording and OBS output
 
