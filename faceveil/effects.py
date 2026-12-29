@@ -1,0 +1,494 @@
+"""Censor effects.
+
+Every effect works the same way: cut an upright, rotated-to-match patch out of
+the frame, build a replacement picture and an opacity mask for it, then place
+it back at the face's angle. Sizes are relative to the face, so one setting
+gives the same amount of censoring on near and distant faces.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, fields
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from .detector import Face
+
+REGIONS = {"face": "Full face", "eyes": "Eyes", "mouth": "Mouth"}
+EFFECTS = {
+    "mosaic": "Mosaic",
+    "cover": "Bar / solid cover",
+    "glitch": "Glitch",
+    "emoji": "Emoji",
+    "image": "Own image",
+    "blur": "Blur",
+}
+EMOJI_DIR = Path(__file__).parent / "emoji"
+RANDOM_EMOJI = "random"
+
+FONTS = {
+    "Arial Bold": ["arialbd.ttf", "DejaVuSans-Bold.ttf"],
+    "Impact": ["impact.ttf"],
+    "Consolas": ["consolab.ttf", "DejaVuSansMono-Bold.ttf"],
+    "Comic Sans": ["comicbd.ttf"],
+    "Georgia": ["georgiab.ttf"],
+    "Chinese (YaHei)": ["msyhbd.ttc", "msyh.ttc"],
+}
+
+MAX_PATCH = 1200
+
+
+@dataclass
+class Layer:
+    """One censor effect on one part of the face. Layers can be stacked."""
+
+    region: str = "face"
+    effect: str = "mosaic"
+    opacity: int = 100  # %
+    width: int = 100  # % of the default cover size
+    height: int = 100
+    rotate: int = 0  # degrees, on top of the head tilt
+    offset_x: int = 0  # % of face width
+    offset_y: int = 0
+    corner: int = 0  # 0 = square corners, 100 = oval
+    # Mosaic
+    blocks: int = 8  # blocks across the face
+    block_shape: str = "square"  # square, hexagon, dots
+    # Bar / cover
+    color: str = "#000000"
+    text: str = ""
+    text_color: str = "#ffffff"
+    font: str = "Arial Bold"
+    text_size: int = 70  # % of the bar height
+    # Glitch
+    glitch_mode: str = "safe"  # safe replaces the pixels, real distorts them
+    strength: int = 60
+    slice_size: int = 20
+    color_split: int = 40
+    speed: int = 12  # changes per second
+    # Emoji / image
+    emoji: str = "1f600"
+    image_path: str = ""
+    # Blur
+    blur: int = 70
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Layer":
+        known = {f.name: f.type for f in fields(cls)}
+        clean = {}
+        for key, value in data.items():
+            kind = {"int": int, "str": str}.get(known.get(key))
+            if kind and isinstance(value, kind) and not isinstance(value, bool):
+                clean[key] = value
+        layer = cls(**clean)
+        if layer.region not in REGIONS or layer.effect not in EFFECTS:
+            raise ValueError("Unknown region or effect in preset")
+        return layer
+
+
+@dataclass
+class Area:
+    """A rotated rectangle in frame coordinates."""
+
+    cx: float
+    cy: float
+    w: float
+    h: float
+    angle: float  # radians
+
+
+# --- Geometry ---------------------------------------------------------------
+
+
+def points_reliable(face: Face) -> bool:
+    """Can the eye and mouth points be trusted for placing a small bar?"""
+    margin_x, margin_y = face.w * 0.2, face.h * 0.2
+    pts = face.points
+    inside = (
+        (pts[:, 0] > face.x - margin_x)
+        & (pts[:, 0] < face.x + face.w + margin_x)
+        & (pts[:, 1] > face.y - margin_y)
+        & (pts[:, 1] < face.y + face.h + margin_y)
+    ).all()
+    eye_gap = np.hypot(*(pts[1] - pts[0]))
+    return bool(inside and eye_gap > 0.15 * min(face.w, face.h))
+
+
+def face_angle(face: Face) -> float:
+    if not points_reliable(face):
+        return 0.0
+    dx, dy = face.points[1] - face.points[0]
+    return float(np.arctan2(dy, dx))
+
+
+def region_areas(face: Face, layer: Layer) -> list[Area]:
+    angle = face_angle(face)
+    # The detected box is upright. Work out the size along the tilted head.
+    c2, s2 = np.cos(angle) ** 2, np.sin(angle) ** 2
+    fw, fh = face.w * c2 + face.h * s2, face.h * c2 + face.w * s2
+    pts = face.points
+    region = layer.region if points_reliable(face) else "face"  # fail safe
+
+    if region == "face":
+        # 30-35% bigger than the detected box, to take in chin and hairline.
+        spots = [((face.x + face.w / 2, face.y + face.h / 2), fw * 1.30, fh * 1.35)]
+    elif region == "eyes":
+        gap = float(np.hypot(*(pts[1] - pts[0])))
+        if layer.effect == "emoji":
+            side = max(gap * 0.95, fw * 0.35)
+            spots = [(tuple(pts[0]), side, side), (tuple(pts[1]), side, side)]
+        else:
+            spots = [(tuple((pts[0] + pts[1]) / 2), max(gap * 2.2, fw * 0.9), fh * 0.28)]
+    else:
+        gap = float(np.hypot(*(pts[4] - pts[3])))
+        spots = [(tuple((pts[3] + pts[4]) / 2), max(gap * 1.7, fw * 0.6), fh * 0.27)]
+
+    cos, sin = np.cos(angle), np.sin(angle)
+    ox, oy = layer.offset_x / 100 * fw, layer.offset_y / 100 * fw
+    turn = angle + np.radians(layer.rotate)
+    return [
+        Area(
+            float(cx + ox * cos - oy * sin),
+            float(cy + ox * sin + oy * cos),
+            max(2.0, float(w) * layer.width / 100),
+            max(2.0, float(h) * layer.height / 100),
+            float(turn),
+        )
+        for (cx, cy), w, h in spots
+    ]
+
+
+# --- Building blocks --------------------------------------------------------
+
+
+def _bgr(color: str) -> tuple[int, int, int]:
+    value = color.lstrip("#")
+    return int(value[4:6], 16), int(value[2:4], 16), int(value[0:2], 16)
+
+
+@lru_cache(maxsize=64)
+def _shape_mask(w: int, h: int, corner: int) -> np.ndarray:
+    """Rectangle whose corners round off until it becomes an oval."""
+    if corner <= 0:
+        return np.ones((h, w), np.float32)
+    rx, ry = max(corner / 100 * w / 2, 1e-3), max(corner / 100 * h / 2, 1e-3)
+    xs = np.abs(np.arange(w) + 0.5 - w / 2) - (w / 2 - rx)
+    ys = np.abs(np.arange(h) + 0.5 - h / 2) - (h / 2 - ry)
+    dist = np.hypot(np.maximum(xs, 0)[None] / rx, np.maximum(ys, 0)[:, None] / ry)
+    return np.clip((1 - dist) * min(rx, ry) + 0.5, 0, 1).astype(np.float32)
+
+
+@lru_cache(maxsize=256)
+def _font(name: str, size: int):
+    for candidate in FONTS.get(name, []) + ["arialbd.ttf", "DejaVuSans-Bold.ttf"]:
+        try:
+            return ImageFont.truetype(candidate, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
+
+
+@lru_cache(maxsize=64)
+def _text_mask(text: str, font: str, size_pct: int, w: int, h: int) -> np.ndarray:
+    """Text drawn as large as the bar allows, centred."""
+    size = max(4, round(h * size_pct / 100))
+    canvas = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(canvas)
+    box = draw.textbbox((0, 0), text, font=_font(font, size))
+    room = min(w * 0.92 / max(1, box[2] - box[0]), h * 0.92 / max(1, box[3] - box[1]), 1)
+    chosen = _font(font, max(4, int(size * room)))
+    draw.text((w / 2, h / 2), text, font=chosen, fill=255, anchor="mm")
+    return np.asarray(canvas, np.float32) / 255
+
+
+@lru_cache(maxsize=32)
+def _load_picture(path: str, _modified: float) -> np.ndarray:
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im).convert("RGBA")
+        im.thumbnail((MAX_PATCH, MAX_PATCH))
+        return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGBA2BGRA)
+
+
+def load_picture(path: str | Path) -> np.ndarray:
+    path = Path(path)
+    return _load_picture(str(path), path.stat().st_mtime)
+
+
+def emoji_names() -> list[str]:
+    return sorted(p.stem for p in EMOJI_DIR.glob("*.png"))
+
+
+def _picture_for(layer: Layer, index: int, is_video: bool) -> np.ndarray:
+    if layer.effect == "image":
+        if not layer.image_path:
+            raise ValueError("Choose an image for the 'Own image' layer first.")
+        return load_picture(layer.image_path)
+    name = layer.emoji
+    if name == RANDOM_EMOJI:
+        names = emoji_names()
+        # Videos need tracking to keep one emoji per person, so use one for all.
+        name = names[0 if is_video else (index * 7 + 3) % len(names)]
+    return load_picture(EMOJI_DIR / f"{name}.png")
+
+
+# --- Effects. Each returns (picture, mask) for an upright patch --------------
+
+
+def _mosaic(src: np.ndarray, layer: Layer, face_w: float):
+    h, w = src.shape[:2]
+    cell = max(1.0, face_w / max(1, layer.blocks))
+    nx, ny = max(1, round(w / cell)), max(1, round(h / cell))
+    if layer.block_shape == "hexagon":
+        return _hexagons(src, cell), None
+    small = cv2.resize(src, (nx, ny), interpolation=cv2.INTER_AREA)
+    big = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+    if layer.block_shape == "dots":
+        xs = ((np.arange(w) + 0.5) * nx / w) % 1 - 0.5
+        ys = ((np.arange(h) + 0.5) * ny / h) % 1 - 0.5
+        dots = np.hypot(xs[None], ys[:, None]) < 0.46
+        backdrop = (src.mean(axis=(0, 1)) * 0.35).astype(np.uint8)
+        big = np.where(dots[..., None], big, backdrop)
+    return big, None
+
+
+def _hexagons(src: np.ndarray, cell: float) -> np.ndarray:
+    h, w = src.shape[:2]
+    row = cell * np.sqrt(3) / 2
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    best = np.full((h, w), np.inf, np.float32)
+    ids = np.zeros((h, w), np.int32)
+    columns = int(w / cell) + 4
+    base = np.floor(ys / row).astype(np.int32)
+    for step in (0, 1):  # the nearest centre is in the row above or below
+        r = base + step
+        shift = (r % 2) * cell / 2
+        c = np.round((xs - shift) / cell).astype(np.int32)
+        dist = (xs - c * cell - shift) ** 2 + (ys - r * row) ** 2
+        closer = dist < best
+        best[closer] = dist[closer]
+        ids[closer] = (r * columns + c + 1)[closer]
+    flat = ids.ravel()
+    count = np.maximum(np.bincount(flat), 1)
+    means = [np.bincount(flat, src[..., k].ravel()) / count for k in range(3)]
+    return np.stack(means, -1)[ids].astype(np.uint8)
+
+
+def _cover(src: np.ndarray, layer: Layer):
+    h, w = src.shape[:2]
+    out = np.full((h, w, 3), _bgr(layer.color), np.float32)
+    if layer.text.strip():
+        ink = _text_mask(layer.text.strip(), layer.font, layer.text_size, w, h)[..., None]
+        out = out * (1 - ink) + np.array(_bgr(layer.text_color), np.float32) * ink
+    return out.astype(np.uint8), None
+
+
+def _safe_glitch(src: np.ndarray, layer: Layer, rng: np.random.Generator, face_w: float):
+    """Static, colour bars and scan lines. Uses none of the original pixels."""
+    h, w = src.shape[:2]
+    cell = max(2, round(face_w * 0.02))
+    noise = rng.integers(10, 170, (h // cell + 1, w // cell + 1, 1), np.uint8)
+    out = np.repeat(noise, 3, 2).repeat(cell, 0).repeat(cell, 1)[:h, :w].copy()
+    palette = np.array(
+        [[255, 255, 0], [255, 0, 255], [0, 255, 255], [40, 40, 255], [255, 80, 30],
+         [90, 255, 60], [240, 240, 240], [10, 10, 10]], np.uint8,
+    )
+    band = max(2, round(face_w * layer.slice_size / 200))
+    y = 0
+    while y < h:
+        tall = int(rng.integers(max(1, band // 3), band + 2))
+        if rng.random() < layer.strength / 100:
+            x = int(rng.integers(-w // 3, w))
+            long = int(rng.integers(max(2, w // 8), w + 1))
+            color = palette[rng.integers(len(palette))]
+            x0, x1 = max(0, x), max(0, x + long)
+            strip = out[y : y + tall, x0:x1]
+            strip[:] = (strip * 0.25 + color * 0.75).astype(np.uint8)
+        y += tall
+    split = round(face_w * layer.color_split / 1000)
+    if split:
+        out[..., 2] = np.roll(out[..., 2], split, 1)
+        out[..., 0] = np.roll(out[..., 0], -split, 1)
+    line = max(2, cell)
+    out[(np.arange(h) // line) % 2 == 1] //= 2
+    return out, None
+
+
+def _real_glitch(src: np.ndarray, layer: Layer, rng: np.random.Generator, face_w: float):
+    """Slices and shifts the actual face. Stylish, but parts stay visible."""
+    h, w = src.shape[:2]
+    out = src.copy()
+    band = max(2, round(face_w * layer.slice_size / 200))
+    y = 0
+    while y < h:
+        tall = int(rng.integers(max(1, band // 3), band + 2))
+        if rng.random() < 0.75:
+            reach = max(1, int(w * layer.strength / 200))
+            out[y : y + tall] = np.roll(out[y : y + tall], int(rng.integers(-reach, reach + 1)), 1)
+        y += tall
+    split = round(face_w * layer.color_split / 400)
+    out[..., 2] = np.roll(out[..., 2], split, 1)
+    out[..., 0] = np.roll(out[..., 0], -split, 1)
+    line = max(2, round(face_w * 0.015))
+    dark = (np.arange(h) // line) % 2 == 1
+    out[dark] = (out[dark] * 0.75).astype(np.uint8)
+    return out, None
+
+
+def _blur(src: np.ndarray, layer: Layer, face_w: float):
+    h, w = src.shape[:2]
+    sigma = max(0.5, face_w * 0.30 * layer.blur / 100)
+    shrink = max(1.0, sigma / 4)
+    small = cv2.resize(
+        src, (max(1, round(w / shrink)), max(1, round(h / shrink))), interpolation=cv2.INTER_AREA
+    )
+    small = cv2.GaussianBlur(small, (0, 0), sigma / shrink, borderType=cv2.BORDER_REPLICATE)
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC), None
+
+
+def _fit_picture(area: Area, picture: np.ndarray, region: str) -> Area:
+    """Keep the picture's proportions while covering the area."""
+    ph, pw = picture.shape[:2]
+    if region == "face":
+        scale = max(area.w / pw, area.h / ph)
+    else:
+        scale = area.w / pw
+    return Area(area.cx, area.cy, pw * scale, ph * scale, area.angle)
+
+
+# --- Compositing ------------------------------------------------------------
+
+
+def _draw(frame, area: Area, layer: Layer, face_w: float, index: int, time: float, is_video: bool):
+    picture = None
+    if layer.effect in ("emoji", "image"):
+        picture = _picture_for(layer, index, is_video)
+        area = _fit_picture(area, picture, layer.region)
+
+    shrink = min(1.0, MAX_PATCH / max(area.w, area.h))
+    pw, ph = max(2, round(area.w * shrink)), max(2, round(area.h * shrink))
+    cos, sin = np.cos(area.angle), np.sin(area.angle)
+    sx, sy = area.w / pw, area.h / ph
+    # Patch pixel -> frame pixel.
+    m = np.array([[cos * sx, -sin * sy, 0], [sin * sx, cos * sy, 0]], np.float64)
+    m[:, 2] = np.array([area.cx, area.cy]) - m[:, :2] @ [(pw - 1) / 2, (ph - 1) / 2]
+
+    corners = m @ np.array([[0, pw, pw, 0], [0, 0, ph, ph], [1, 1, 1, 1]], np.float64)
+    fh, fw = frame.shape[:2]
+    x0, y0 = np.floor(corners.min(1)).astype(int) - 2
+    x1, y1 = np.ceil(corners.max(1)).astype(int) + 2
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(fw, x1), min(fh, y1)
+    if x0 >= x1 or y0 >= y1:
+        return
+
+    if picture is not None:
+        resized = cv2.resize(picture, (pw, ph), interpolation=cv2.INTER_AREA)
+        content, mask = resized[..., :3], resized[..., 3].astype(np.float32) / 255
+    else:
+        src = np.zeros((ph, pw, 3), np.uint8)
+        if not (layer.effect == "cover" or (layer.effect == "glitch" and layer.glitch_mode == "safe")):
+            src = cv2.warpAffine(
+                frame, m, (pw, ph), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+        patch_face_w = max(2.0, face_w * shrink)
+        if layer.effect == "mosaic":
+            content, mask = _mosaic(src, layer, patch_face_w)
+        elif layer.effect == "cover":
+            content, mask = _cover(src, layer)
+        elif layer.effect == "blur":
+            content, mask = _blur(src, layer, patch_face_w)
+        elif layer.effect == "glitch":
+            rng = np.random.default_rng([index, int(time * layer.speed), 77])
+            draw = _safe_glitch if layer.glitch_mode == "safe" else _real_glitch
+            content, mask = draw(src, layer, rng, patch_face_w)
+        else:
+            raise ValueError(f"Unknown effect: {layer.effect}")
+        mask = _shape_mask(pw, ph, layer.corner)
+
+    to_roi = m.copy()
+    to_roi[:, 2] -= [x0, y0]
+    size = (int(x1 - x0), int(y1 - y0))
+    smooth = cv2.INTER_NEAREST if layer.effect == "mosaic" and area.angle == 0 else cv2.INTER_LINEAR
+    placed = cv2.warpAffine(content, to_roi, size, flags=smooth, borderMode=cv2.BORDER_REPLICATE)
+    alpha = cv2.warpAffine(mask, to_roi, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    alpha = (alpha * (layer.opacity / 100))[..., None]
+    roi = frame[y0:y1, x0:x1]
+    roi[:] = np.rint(roi * (1 - alpha) + placed * alpha).astype(np.uint8)
+
+
+def apply_layers(
+    frame: np.ndarray, faces: list[Face], layers: list[Layer], time: float = 0.0, is_video: bool = False
+) -> np.ndarray:
+    """Return a censored copy of a BGR frame."""
+    out = frame.copy()
+    for layer in layers:
+        for index, face in enumerate(faces):
+            if face.enabled:
+                for area in region_areas(face, layer):
+                    _draw(out, area, layer, min(face.w, face.h), index, time, is_video)
+    return out
+
+
+# --- Privacy label ----------------------------------------------------------
+
+STRONG, MEDIUM, WEAK, NONE = 3, 2, 1, 0
+LEVEL_NAMES = {STRONG: "Strong", MEDIUM: "Medium", WEAK: "Weak", NONE: "None"}
+
+
+def _picture_covers(layer: Layer) -> bool:
+    """Does the picture hide a typical face, with no see-through parts?"""
+    try:
+        if layer.emoji == RANDOM_EMOJI and layer.effect == "emoji":
+            pictures = [load_picture(EMOJI_DIR / f"{n}.png") for n in emoji_names()]
+        else:
+            pictures = [_picture_for(layer, 0, True)]
+    except (OSError, ValueError):
+        return False
+    face = Face.from_box(50, 40, 100, 130)
+    for picture in pictures:
+        test = Layer(**{**layer.to_dict(), "opacity": 100})
+        area = _fit_picture(region_areas(face, test)[0], picture, "face")
+        # Sample the picture's opacity across the face oval.
+        turn = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+        radius = np.linspace(0, 0.95, 12)[:, None]
+        px = 100 + radius * 50 * np.cos(turn) - area.cx
+        py = 105 + radius * 65 * np.sin(turn) - area.cy
+        cos, sin = np.cos(area.angle), np.sin(area.angle)
+        u = (px * cos + py * sin) / area.w + 0.5
+        v = (-px * sin + py * cos) / area.h + 0.5
+        h, w = picture.shape[:2]
+        ok = (u >= 0) & (u < 1) & (v >= 0) & (v < 1)
+        alpha = np.zeros(u.shape)
+        alpha[ok] = picture[(v[ok] * h).astype(int), (u[ok] * w).astype(int), 3]
+        if (alpha > 240).mean() < 0.97:
+            return False
+    return True
+
+
+def layer_privacy(layer: Layer) -> int:
+    if layer.region != "face" or layer.opacity < 100:
+        return WEAK
+    if layer.effect in ("emoji", "image"):
+        return STRONG if _picture_covers(layer) else WEAK
+    small = min(layer.width, layer.height) < 80
+    moved = max(abs(layer.offset_x), abs(layer.offset_y)) > 15
+    if small or moved:
+        return WEAK
+    if layer.effect == "cover" or (layer.effect == "glitch" and layer.glitch_mode == "safe"):
+        return STRONG
+    if layer.effect == "mosaic":
+        return MEDIUM if layer.blocks <= 10 else WEAK
+    if layer.effect == "blur":
+        return MEDIUM if layer.blur >= 60 else WEAK
+    return WEAK
+
+
+def privacy_level(layers: list[Layer]) -> int:
+    """The strongest layer decides, because layers are stacked."""
+    return max((layer_privacy(layer) for layer in layers), default=NONE)
