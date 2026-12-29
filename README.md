@@ -23,9 +23,12 @@ python3 -m venv .venv
 - Opens JPG, PNG, WebP, MP4, MOV, MKV, AVI and WebM, one at a time or by folder.
 - Covers the full face, the eyes or the mouth, and follows the tilt of the head,
   including sideways and upside-down faces in photos.
+- Finds faces that are masked, tilted, sideways or upside down, using two models together.
+- Can also find and cover **exposed 18+ body parts** (breasts, genitals, buttocks). Off by
+  default; covered body parts are ignored.
 - Follows each person through a video, and lets you leave chosen people visible.
 - Gives every file its own look. One button copies a look to all files.
-- Searches videos in the background, one after another, while you work on other files.
+- Searches several videos at once in the background, while you work on other files.
 - Plays videos in the preview with the censoring on, at 0.5x to 4x speed (no sound).
   Click or drag the timeline to any moment, or skip 5 seconds with the arrow keys.
 - Leaves out metadata such as location, device and dates. Originals are never changed.
@@ -33,7 +36,7 @@ python3 -m venv .venv
 | Style | Settings |
 |---|---|
 | Mosaic | Blocks across the face; square, hexagon or dot blocks |
-| Bar / solid cover | Your own text (including Chinese, Japanese and Korean), font, colours, rounded corners |
+| Bar / solid cover | Your own text (including Chinese, Japanese and Korean), font, colours, rectangle, rounded or oval |
 | Glitch | Safe (replaces the face) or real (distorts it); moving or frozen |
 | Emoji / own image | Size, tilt, position. "Upload own image..." is in the preset, style and emoji lists; images are cut to a square |
 | Blur | Strength |
@@ -41,13 +44,18 @@ python3 -m venv .venv
 Every style also has opacity, size, tilt and position. Styles can be stacked and
 saved as presets.
 
-## Choosing who is covered
+## Checking and adjusting
 
-- **Photos:** click a face to leave it visible, or draw a box over one that was missed.
-- **Videos:** everyone found appears in a row under the video. Click a person there,
-  or in the picture, to cover or uncover them for the whole video. "Draw missed
-  face" follows a box you draw for up to 10 seconds each way, until it loses the
-  picture or the scene changes. Click a drawn box to remove it.
+- Everything found is listed in a row under the picture. Click a card to see where it is.
+  The button below the card covers or uncovers it.
+- **Adjust a cover:** click it in the picture, then drag it to move it, a square to resize
+  it, or the round handle to turn it. "Reset box" puts it back.
+- **In videos** the change follows the person through the whole video. Change it again at
+  another moment and the cover glides from one position to the other.
+- **Undo** (Ctrl+Z) takes back moving, covering, uncovering, drawing and removing.
+- "Draw missed box" adds something that was not found. In videos the box is followed for up
+  to 10 seconds each way, until it loses the picture or the scene changes.
+- If the app is not sure where the eyes are, an eye or mouth cover grows to the whole face.
 - Press Delete to take the selected file off the list. The file itself is not deleted.
 
 ## Export
@@ -77,6 +85,8 @@ The label rates the current look, not whether every face was found.
 - When people cross closely in front of each other, their numbers can swap. This
   matters if one of them is left visible, so check those moments.
 - A person who leaves and comes back, or appears after a cut, counts as someone new.
+- The 18+ search uses a small model. It misses some parts and has false matches, so never
+  rely on it alone. It says nothing about the age or consent of the people in a picture.
 - Upside-down faces are found in photos but mostly missed in videos.
 - Faces in profile, looking down or partly hidden are often missed.
 - Mouth bars are sized for a closed or slightly open mouth. Raise the height for
@@ -86,8 +96,8 @@ The label rates the current look, not whether every face was found.
 
 ## How it works
 
-1. **Detect** (`detector.py`): the YuNet model scans each frame at several sizes, to
-   catch both distant and close-up faces. It only understands fairly upright
+1. **Detect** (`detector.py`): the YuNet and CenterFace models scan each frame at several sizes, to
+   catch both distant and close-up faces. They only understand fairly upright
    faces, so turned copies are searched too and the best match wins.
 2. **Track** (`tracking.py`, videos): detections are linked into people, using weak
    matches to bridge difficult frames. The whole video is searched first, so gaps
@@ -115,11 +125,16 @@ python -m pytest
 - [ ] Stage 3: voice changer and word bleeping (several languages) for uploaded videos
 - [ ] Stage 4: live camera, screen recording and OBS output
 
-## Credits
+## Licence and credits
 
-PrivCensored's code is under the MIT licence. It uses the
-[YuNet](https://github.com/opencv/opencv_zoo) face model (MIT, see
-`privcensored/models/YUNET_LICENSE`) and [Noto Emoji](https://github.com/googlefonts/noto-emoji)
-images (see `privcensored/emoji/LICENSE`). Qt for Python is under the LGPL, and the
-PyAV package bundles FFmpeg with the GPL x264 encoder. Check those terms before
-distributing a packaged build.
+PrivCensored is free software under the **GNU AGPL-3.0** (see `LICENSE`). Versions up to
+0.4.0 were released under the MIT licence.
+
+| Part | Licence |
+|---|---|
+| [YuNet](https://github.com/opencv/opencv_zoo) face model | MIT, `privcensored/models/YUNET_LICENSE` |
+| [CenterFace](https://github.com/Star-Clouds/CenterFace) face model | MIT, `privcensored/models/CENTERFACE_LICENSE` |
+| [NudeNet](https://github.com/notAI-tech/NudeNet) 18+ model | AGPL-3.0, `privcensored/models/NUDENET_NOTICE` |
+| [Noto Emoji](https://github.com/googlefonts/noto-emoji) images | `privcensored/emoji/LICENSE` |
+| Qt for Python | LGPL |
+| PyAV, with FFmpeg and x264 | BSD, with GPL parts |
