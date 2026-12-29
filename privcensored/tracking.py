@@ -11,6 +11,7 @@ which may only continue a person who is already being followed.
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -25,6 +26,7 @@ from .media import Cancelled, VideoReader
 
 LOW_SCORE = 0.3  # weak detections may continue a track, never start one
 MAX_GAP = 1.0  # seconds a face may be lost before it counts as gone
+FOLLOW = 2.5  # the same, while the picture itself can still be followed
 LEAD = 0.5  # seconds a cover starts early and stays late
 CUT_LEVEL = 30  # average brightness change that counts as a new scene
 DRAWN_REACH = 10.0  # seconds a hand-drawn box is followed, each way
@@ -199,12 +201,16 @@ class _Track:
         self.last_time = time
         self.speed = np.zeros(2)  # pixels per second
         self.thumb, self.thumb_value = None, 0.0
+        self.followed: dict[int, Face] = {}  # places taken from the picture's movement
+        self.checked = self.confirmed = 0  # how often a second opinion was asked and given
 
     @property
     def last_face(self) -> Face:
         return self.faces[max(self.faces)]
 
     def expected(self, time: float) -> Face:
+        if self.followed and max(self.followed) > max(self.faces):
+            return self.followed[max(self.followed)]
         # Do not trust an old speed for long.
         ahead = min(time - self.last_time, 0.25)
         return _shifted(self.last_face, *(self.speed * ahead))
@@ -247,6 +253,8 @@ class Tracker:
         self.weak: list[list[Face]] = []  # unused weak detections per frame
         self.cuts: list[int] = []
         self._small = None
+        self._grays: deque[tuple[int, float, np.ndarray]] = deque()  # the last few seconds
+        self._scale = 1.0
 
     def add_frame(self, time: float, frame: np.ndarray) -> None:
         index = len(self.times)
@@ -256,7 +264,13 @@ class Tracker:
             self.cuts.append(index)
             self.done += self.active
             self.active = []
+            self._grays.clear()
         self._small = small
+        self._scale = min(1.0, FLOW_SIDE / max(frame.shape[:2]))
+        gray = cv2.resize(frame, None, fx=self._scale, fy=self._scale, interpolation=cv2.INTER_AREA)
+        self._grays.append((index, time, cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)))
+        while time - self._grays[0][1] > FOLLOW:
+            self._grays.popleft()
 
         found = self.detector.detect_video(frame, self.low)
         strong = [f for f in found if f.score >= self.detector.threshold]
@@ -272,16 +286,66 @@ class Tracker:
         pairs = self._straighten(frame, pairs)
         for track, face in pairs:
             track.add(index, time, face)
+            self._second_opinion(track, frame, face)
             self._keep_thumb(track, frame, face)
+        matched = {id(track) for track, _ in pairs}
+        for track in self.active:
+            if id(track) not in matched:
+                self._follow(track, index)
         for face in new:
             if not any(same_face(face, other) for _, other in pairs):
                 track = _Track(index, time, face)
+                self._second_opinion(track, frame, face)
                 self._keep_thumb(track, frame, face)
+                self._follow_back(track, index)
                 self.active.append(track)
         self.weak.append(weak)
-        gone = [t for t in self.active if time - t.last_time > MAX_GAP]
+        gone = [
+            t for t in self.active
+            if time - t.last_time > (FOLLOW if index in t.followed else MAX_GAP)
+        ]
         self.done += gone
         self.active = [t for t in self.active if t not in gone]
+
+    def _second_opinion(self, track: _Track, frame: np.ndarray, face: Face) -> None:
+        """Ask the other model now and then whether this is a face at all."""
+        count = len(track.faces)
+        if face.second >= 0.5:
+            track.checked += 1
+            track.confirmed += 1
+        elif count <= 3 or count in (6, 12, 25, 50, 100, 200):
+            track.checked += 1
+            track.confirmed += self.detector.confirm(frame, face)
+
+    def _moved(self, face: Face, old: np.ndarray, new: np.ndarray) -> Face | None:
+        """The same face one frame on, judged by how the picture moved."""
+        k = self._scale
+        cx, cy = face.centre
+        box = _flow_step(old, new, np.array([cx * k, cy * k, face.w * k, face.h * k]))
+        if box is None:
+            return None
+        grow = box[2] / (face.w * k)
+        result = face.scaled(grow)
+        rx, ry = result.centre
+        return replace(_shifted(result, box[0] / k - rx, box[1] / k - ry), score=0.0)
+
+    def _follow(self, track: _Track, index: int) -> None:
+        """Detection lost this face. Keep the cover on what is moving there."""
+        start = track.followed.get(index - 1) or track.faces.get(index - 1)
+        if start is None or len(self._grays) < 2 or self._grays[-2][0] != index - 1:
+            return
+        face = self._moved(start, self._grays[-2][2], self._grays[-1][2])
+        if face:
+            track.followed[index] = face
+
+    def _follow_back(self, track: _Track, index: int) -> None:
+        """A new face was probably there a moment before it was detected."""
+        face = track.faces[index]
+        for (i, _, old), (_, _, new) in zip(reversed(list(self._grays)[:-1]), reversed(self._grays)):
+            face = self._moved(face, new, old)
+            if face is None:
+                break
+            track.followed[i] = face
 
     def _straighten(self, frame, pairs):
         """Look again at tilted faces, turned to the tilt they had a moment ago.
@@ -320,17 +384,21 @@ class Tracker:
             if kinds[0] in CHESTS:
                 kind = "breasts" if kinds.count("breasts") >= 0.2 * len(kinds) else "male_chest"
                 track.faces = {i: replace(face, kind=kind) for i, face in track.faces.items()}
+                track.followed = {i: replace(face, kind=kind) for i, face in track.followed.items()}
         analysis = Analysis(self.times, [], self.cuts)
         for track in tracks:
             self._look_back(track, analysis)
         tracks.sort(key=lambda t: (min(t.faces), t.last_face.x))
         for number, track in enumerate(tracks, 1):
-            faces = _complete(track.faces, self.times, *analysis.scene(min(track.faces)))
+            seen = {**track.followed, **track.faces}
+            faces = _complete(seen, self.times, *analysis.scene(min(track.faces)))
             analysis.people.append(Person(number, faces, track.thumb))
         return analysis
 
     def _believable(self, track: _Track) -> bool:
         """Drop likely false matches: one unsure sighting, or almost all weak."""
+        if track.checked and track.confirmed < 0.3 * track.checked:
+            return False
         scores = [f.score for f in track.faces.values()]
         sure = self.detector.sure
         if len(self.times) < 5 or max(scores) >= sure:
