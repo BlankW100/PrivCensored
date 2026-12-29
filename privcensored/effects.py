@@ -62,7 +62,7 @@ class Layer:
     text: str = ""
     text_color: str = "#ffffff"
     font: str = "Arial Bold"
-    text_size: int = 70  # % of the bar height
+    text_size: int = 60  # % of the bar height
     # Glitch
     glitch_mode: str = "safe"  # safe replaces the pixels, real distorts them
     strength: int = 60
@@ -143,24 +143,22 @@ def region_areas(face: Face, layer: Layer) -> list[Area]:
         # 30-35% bigger than the detected box, to take in chin and hairline.
         spots = [(face.centre, fw * 1.30, fh * 1.35)]
     else:
-        # Adult eyes are about 63 mm apart, which gives a rough ruler. Turned
-        # heads show a smaller gap, so the face width sets a minimum.
+        # Sizes follow the face box, which is steadier than the eye points and
+        # still works when a turned head brings the eyes closer together.
         eye_gap = float(np.hypot(*(pts[1] - pts[0])))
-        mm = max(eye_gap, fw * 0.40) / 63
         picture = layer.effect in ("emoji", "image")
+        tall = max(fw * 0.35, fh * 0.26)
         if region == "eyes":
             if picture:
                 side = max(eye_gap * 0.95, fw * 0.35)
                 spots = [(tuple(pts[0]), side, side), (tuple(pts[1]), side, side)]
             else:
-                # Eye opening of about 11 mm plus 3 mm above and below.
-                spots = [(tuple((pts[0] + pts[1]) / 2), max(160 * mm, fw * 1.12), 17 * mm)]
+                spots = [(tuple((pts[0] + pts[1]) / 2), max(fw * 1.43, eye_gap * 2.6), tall)]
         else:
             mouth = _line_angle(pts[3], pts[4])
             if abs(_difference(mouth, angle)) < np.radians(35):
                 angle = mouth  # follow the mouth itself
-            # Lips of about 19 mm plus 3 mm above and below.
-            size = (60 * mm, 60 * mm) if picture else (max(115 * mm, fw * 0.82), 25 * mm)
+            size = (fw * 0.40, fw * 0.40) if picture else (fw * 1.2, tall)
             spots = [(tuple((pts[3] + pts[4]) / 2), *size)]
 
     cos, sin = np.cos(angle), np.sin(angle)
@@ -239,7 +237,7 @@ def emoji_names() -> list[str]:
     return sorted(p.stem for p in EMOJI_DIR.glob("*.png"))
 
 
-def _picture_for(layer: Layer, index: int, is_video: bool) -> np.ndarray:
+def _picture_for(layer: Layer, index: int) -> np.ndarray:
     if layer.effect == "image":
         if not layer.image_path:
             raise ValueError("Upload an image for the 'Own image' layer first.")
@@ -247,8 +245,7 @@ def _picture_for(layer: Layer, index: int, is_video: bool) -> np.ndarray:
     name = layer.emoji
     if name == RANDOM_EMOJI:
         names = emoji_names()
-        # Videos need tracking to keep one emoji per person, so use one for all.
-        name = names[0 if is_video else (index * 7 + 3) % len(names)]
+        name = names[(index * 7 + 3) % len(names)]
     return load_picture(EMOJI_DIR / f"{name}.png")
 
 
@@ -376,10 +373,10 @@ def _fit_picture(area: Area, picture: np.ndarray, region: str) -> Area:
 # --- Compositing ------------------------------------------------------------
 
 
-def _draw(frame, area: Area, layer: Layer, face_w: float, index: int, time: float, is_video: bool):
+def _draw(frame, area: Area, layer: Layer, face_w: float, index: int, time: float):
     picture = None
     if layer.effect in ("emoji", "image"):
-        picture = _picture_for(layer, index, is_video)
+        picture = _picture_for(layer, index)
         area = _fit_picture(area, picture, layer.region)
 
     shrink = min(1.0, MAX_PATCH / max(area.w, area.h))
@@ -435,15 +432,16 @@ def _draw(frame, area: Area, layer: Layer, face_w: float, index: int, time: floa
 
 
 def apply_layers(
-    frame: np.ndarray, faces: list[Face], layers: list[Layer], time: float = 0.0, is_video: bool = False
+    frame: np.ndarray, faces: list[Face], layers: list[Layer], time: float = 0.0
 ) -> np.ndarray:
     """Return a censored copy of a BGR frame."""
     out = frame.copy()
     for layer in layers:
         for index, face in enumerate(faces):
             if face.enabled:
+                who = face.person if face.person >= 0 else index
                 for area in region_areas(face, layer):
-                    _draw(out, area, layer, min(face.box_w, face.box_h), index, time, is_video)
+                    _draw(out, area, layer, min(face.box_w, face.box_h), who, time)
     return out
 
 
@@ -463,7 +461,7 @@ def _picture_covers(layer: Layer) -> bool:
         if layer.emoji == RANDOM_EMOJI and layer.effect == "emoji":
             pictures = [load_picture(EMOJI_DIR / f"{n}.png") for n in emoji_names()]
         else:
-            pictures = [_picture_for(layer, 0, True)]
+            pictures = [_picture_for(layer, 0)]
     except (OSError, ValueError):
         return False
     face = Face.from_box(50, 40, 100, 130)
