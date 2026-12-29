@@ -196,6 +196,9 @@ class BodyDetector:
         ]
         return self._search(frame, scans, least)
 
+    def confirm(self, _frame: np.ndarray, _part: Face) -> bool:
+        return True  # there is no second model for body parts
+
     def look_near(self, frame: np.ndarray, part: Face, _angle: float) -> Face | None:
         side = round(max(part.box_w, part.box_h, 40) * 4)
         cx, cy = part.centre

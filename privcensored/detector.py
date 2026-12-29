@@ -53,10 +53,12 @@ class Face:
     box_w: float = 0.0
     box_h: float = 0.0
     person: int = -1  # number given by tracking
+    second: float = 0.0  # what the other model thinks, 0 if not asked or no
     unsure: bool = False  # the searches disagree about where the eyes are
     kind: str = "face"  # or a body part, see body.py
     # The user's own changes to a cover: region -> Nudge.
     adjust: dict[str, "Nudge"] = field(default_factory=dict)
+    center: bool = False  # found by CenterFace
     seen: float = 0.0  # box width in the searched copy, in pixels
 
     def __post_init__(self):
@@ -239,6 +241,7 @@ class FaceDetector:
                 for k in range(5)
             ]
             faces.append(face(left * kx, top * ky, bw * kx, bh * ky, points, score))
+            faces[-1].center = True
         return merge(faces)
 
     def _refine(self, frame: np.ndarray, face: Face) -> list[Face]:
@@ -257,6 +260,42 @@ class FaceDetector:
         dx, dy = face.points[1] - face.points[0]
         return face.score < 0.8 or abs(np.degrees(np.arctan2(dy, dx))) > 18
 
+    def confirm(self, frame: np.ndarray, face: Face) -> bool:
+        """Do both models see a face here?
+
+        YuNet alone takes some bags, shirts and patterns for tilted faces, with
+        high scores. Seen upright and close up, CenterFace rarely agrees.
+        """
+        need = min(0.5, self.threshold - 0.1)
+        if face.second < need:
+            dx, dy = face.points[1] - face.points[0]
+            angles = {round(float(np.degrees(face.turn))), round(float(np.degrees(np.arctan2(dy, dx))))}
+            for reach in (1.1, 1.8):
+                r = max(face.box_w, face.box_h) * reach
+                (cx, cy) = face.centre
+                x0, y0 = max(0, int(cx - r)), max(0, int(cy - r))
+                crop = frame[y0 : max(0, int(cy + r) + 1), x0 : max(0, int(cx + r) + 1)]
+                if min(crop.shape[:2]) < 8:
+                    continue
+                k = max(1.0, 200 / max(crop.shape[:2]))
+                if k > 1:
+                    crop = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_LINEAR)
+                same = face.scaled(k)
+                for angle in angles:
+                    for other in self._scan_center(crop, 224, angle, (x0 * k, y0 * k), max(0.2, need - 0.1)):
+                        if same_face(other, same):
+                            face.second = max(face.second, other.score)
+                if face.second >= need:
+                    break
+        return face.second >= need
+
+    @staticmethod
+    def _add_second(kept: list[Face], found: list[Face]) -> list[Face]:
+        """Note where the full-picture searches of both models already agree."""
+        for face in kept:
+            face.second = max((f.score for f in found if f.center and same_face(f, face)), default=0.0)
+        return kept
+
     def detect_photo(self, frame: np.ndarray) -> list[Face]:
         """Thorough search. Results are ordered left to right."""
         longest = max(frame.shape[:2])
@@ -271,12 +310,13 @@ class FaceDetector:
         for face in merge(found):
             if face.box_h > 24 and self._doubtful(face) and not face.turn:
                 found += self._refine(frame, face)
-        return sorted(mark_unsure(merge(found), found), key=lambda f: f.x)
+        kept = self._add_second(mark_unsure(merge(found), found), found)
+        return sorted((f for f in kept if self.confirm(frame, f)), key=lambda f: f.x)
 
     def detect_video(self, frame: np.ndarray, least: float | None = None) -> list[Face]:
         """Fast search. Each frame also tries one turned copy, taking turns.
 
-        `least` also returns weaker matches, for tracking to judge.
+        `least` also returns weaker and unconfirmed matches, for tracking to judge.
         """
         longest = max(frame.shape[:2])
         sizes = {min(size, longest) for size in self.VIDEO_SIZES}
@@ -292,7 +332,10 @@ class FaceDetector:
         ]
         for face in sorted(doubtful, key=lambda f: -f.box_h)[:4]:
             found += self._refine(frame, face)
-        return sorted(merge(found), key=lambda f: f.x)
+        kept = self._add_second(merge(found), found)
+        if least is None:
+            kept = [f for f in kept if self.confirm(frame, f)]
+        return sorted(kept, key=lambda f: f.x)
 
     def look_near(self, frame: np.ndarray, face: Face, angle: float) -> Face | None:
         """Search closely where a face should be, turned to its last known tilt."""
