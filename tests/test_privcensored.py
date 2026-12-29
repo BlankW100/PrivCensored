@@ -11,7 +11,7 @@ from privcensored.body import BodyDetector
 from privcensored.detector import Face, FaceDetector, HoldFilter, Nudge, drop_unconfirmed, mark_unsure, merge
 from privcensored.effects import (
     EFFECTS, FACE_REGIONS, MEDIUM, NONE, STRONG, WEAK, Layer, apply_layers, emoji_names, privacy_level,
-    _text_mask, region_areas, text_runs,
+    _text_mask, layer_areas, region_areas, text_runs,
 )
 from privcensored.tracking import Analysis, Tracker, analyse, follow_box, join
 from privcensored.media import (
@@ -551,3 +551,48 @@ def test_body_parts_join_the_people_of_a_video():
     result = join(faces, (None, parts), None)
     assert result.has_body and [p.kind for p in result.people].count("breasts") == 2
     assert len({p.number for p in result.people}) == 4 and result.visible == {1}
+
+
+def chest(x, kind="breasts", person=1, w=60):
+    face = Face.from_box(x, 100, w, 50)
+    face.kind, face.score, face.person = kind, 0.7, person
+    return face
+
+
+def test_one_box_covers_both_breasts():
+    blank = np.full((300, 500, 3), 200, np.uint8)
+    pair = [chest(150, person=1), chest(220, person=2)]
+    layer = Layer(region="body", effect="cover")
+    (owner, areas), = layer_areas(pair, layer)
+    assert owner.person == 1 and len(areas) == 1
+    out = apply_layers(blank, pair, [layer])
+    assert out[100:150, 150:280].max() == 0, "both, and the gap between them"
+    pair[1].enabled = False
+    assert apply_layers(blank, pair, [layer])[125, 262].min() == 200, "one side can be uncovered"
+
+
+def test_box_reaches_a_breast_that_was_not_found():
+    blank = np.full((300, 500, 3), 200, np.uint8)
+    out = apply_layers(blank, [chest(200)], [Layer(region="body", effect="cover")])
+    assert out[125, 160].max() == 0 and out[125, 300].max() == 0
+
+
+def test_nipple_style_is_small_and_each_style_is_separate():
+    pair = [chest(150, person=1), chest(220, person=2)]
+    small = layer_areas(pair, Layer(region="breasts", effect="cover", chest="nipples"))
+    each = layer_areas(pair, Layer(region="breasts", effect="cover", chest="each"))
+    assert len(small) == len(each) == 2
+    assert all(a[0].w < 0.7 * 60 for _, a in small) and all(a[0].w > 60 for _, a in each)
+
+
+def test_mislabelled_chest_is_covered_unless_clearly_male():
+    woman, man, unknown = (chest(200, "male_chest") for _ in range(3))
+    BodyDetector._settle([woman], [(230, 40, 0.4, 0.5)])
+    BodyDetector._settle([man], [(230, 40, 0.2, 0.8)])
+    BodyDetector._settle([unknown], [])
+    assert [p.kind for p in (woman, man, unknown)] == ["breasts", "male_chest", "breasts"]
+
+
+def test_chest_label_may_flip_between_video_frames():
+    analysis = track(lambda i: [chest(100 + i, "breasts" if i % 3 == 0 else "male_chest")])
+    assert len(analysis.people) == 1 and analysis.people[0].kind == "breasts"
