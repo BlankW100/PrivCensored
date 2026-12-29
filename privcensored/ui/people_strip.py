@@ -21,6 +21,7 @@ class Card:
     covered: bool
     drawn: bool
     tip: str = ""
+    time: str = ""  # videos: when they are seen, such as "0:02 - 0:05"
 
 
 def _icon(picture: np.ndarray | None) -> QIcon:
@@ -34,6 +35,7 @@ def _icon(picture: np.ndarray | None) -> QIcon:
 class PeopleStrip(QWidget):
     picked = Signal(int)
     toggled = Signal(int)
+    time_clicked = Signal(int)
     all_set = Signal(bool)  # True covers everyone
 
     def __init__(self):
@@ -56,7 +58,7 @@ class PeopleStrip(QWidget):
         root.addLayout(top)
         self.area = QScrollArea()
         self.area.setWidgetResizable(True)
-        self.area.setFixedHeight(122)
+        self.area.setFixedHeight(144)
         self.area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         root.addWidget(self.area)
 
@@ -72,7 +74,7 @@ class PeopleStrip(QWidget):
         self.title.setText(f"{text}  {note}".strip())
         for widget in (self.cover, self.uncover, self.area):
             widget.setVisible(bool(cards))
-        shown = [(card.person, id(card.thumb)) for card in cards]
+        shown = [(card.person, id(card.thumb), card.time) for card in cards]
         if shown != self._shown:
             self._shown = shown
             self._build(cards)
@@ -110,6 +112,14 @@ class PeopleStrip(QWidget):
             column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(3)
             column.addWidget(picture)
+            if card.time:
+                time = QPushButton(card.time, objectName="time")
+                time.setFixedSize(84, 18)
+                time.setCursor(Qt.CursorShape.PointingHandCursor)
+                time.setToolTip("Go to the moment they first appear")
+                time.setAccessibleName(f"{card.name} seen {card.time}")
+                time.clicked.connect(lambda _=False, n=card.person: self.time_clicked.emit(n))
+                column.addWidget(time)
             column.addWidget(switch)
             column.addStretch(1)
             row.addWidget(box)

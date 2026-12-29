@@ -45,6 +45,15 @@ class Person:
         return next(iter(self.faces.values())).kind
 
     @property
+    def seen(self) -> tuple[int, int]:
+        """First and last frame where they were really found.
+
+        Covers start a little earlier and end later, see `first` and `last`.
+        """
+        found = [i for i, face in self.faces.items() if face.score > 0] or list(self.faces)
+        return min(found), max(found)
+
+    @property
     def best(self) -> int:
         """The frame where this person is seen most clearly."""
         return max(self.faces, key=lambda i: self.faces[i].score)

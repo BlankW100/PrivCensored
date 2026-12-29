@@ -27,6 +27,8 @@ QToolButton#person { background: #23272b; border: 2px solid #3a4148; border-radi
 QToolButton#person:hover { background: #343a40; }
 QToolButton#person:checked { border-color: #4cc2b2; background: #1f3d3a; }
 QToolButton#person:focus { background: #343a40; }
+QPushButton#time { padding: 0; font-size: 11px; background: transparent; border: 0; color: #9fd8d0; }
+QPushButton#time:hover, QPushButton#time:focus { color: #ffffff; text-decoration: underline; }
 QPushButton#switch { padding: 0; font-size: 12px; background: #1f5f58; border-color: #37a597; }
 QPushButton#switch:hover { background: #277a71; }
 QPushButton#switch[off="true"] { background: #4a3a1c; border-color: #f2b85c; color: #f2b85c; }

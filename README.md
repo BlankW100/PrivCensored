@@ -49,6 +49,8 @@ saved as presets.
 
 - Everything found is listed in a row under the picture. Click a card to see where it is.
   The button below the card covers or uncovers it.
+- In videos each card shows when that face was found, such as `0:02 - 0:05`. Click the time
+  to jump to the moment it first appears.
 - **Adjust a cover:** click it in the picture, then drag it to move it, a square to resize
   it, or the round handle to turn it. "Reset box" puts it back.
 - **In videos** the change follows the person through the whole video. Change it again at

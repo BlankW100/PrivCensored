@@ -211,6 +211,7 @@ class MainWindow(QMainWindow):
         box.addWidget(self.video_row)
         self.people = PeopleStrip()
         self.people.picked.connect(self._pick)
+        self.people.time_clicked.connect(self._go_to_start)
         self.people.toggled.connect(self._toggle_person)
         self.people.all_set.connect(self._cover_everyone)
         box.addWidget(self.people)
@@ -565,6 +566,20 @@ class MainWindow(QMainWindow):
         self._update_tools()
         self._update_info()
 
+    def _go_to(self, index: int) -> None:
+        """Show one frame of the open video."""
+        self._stop_player()
+        self.resume = False
+        self._quietly(self.timeline, round(self.file.analysis.times[index] / self.reader.duration * 1000))
+        self._show_video_frame(self.file.analysis.times[index])
+
+    def _go_to_start(self, person: int) -> None:
+        found = next(p for p in self.file.analysis.people if p.number == person)
+        self.preview.select(person)
+        self.people.select(person)
+        self._go_to(found.seen[0])
+        self._update_tools()
+
     def _pick(self, person: int) -> None:
         """Clicked in the row. In a video, go to a moment that shows them."""
         if self.preview.selected == person:
@@ -575,8 +590,7 @@ class MainWindow(QMainWindow):
             analysis = self.file.analysis
             found = next(p for p in analysis.people if p.number == person)
             if analysis.index_at(self.time) not in found.faces:
-                self._quietly(self.timeline, round(analysis.times[found.best] / self.reader.duration * 1000))
-                self._show_video_frame()
+                self._go_to(found.best)
         self._update_tools()
         self._update_info()
 
@@ -603,9 +617,10 @@ class MainWindow(QMainWindow):
             for p in analysis.people:
                 if self._wanted(p.kind):
                     name = _name(p.kind, p.number, p.drawn)
-                    start, end = (_clock(analysis.times[i]) for i in (p.first, p.last))
+                    start, end = (_clock(analysis.times[i]) for i in p.seen)
+                    when = start if start == end else f"{start} - {end}"
                     cards.append(Card(
-                        p.number, name, p.thumb, p.number not in analysis.visible, p.drawn, f"{name}, {start} to {end}"
+                        p.number, name, p.thumb, p.number not in analysis.visible, p.drawn, f"{name}, seen {when}", when
                     ))
             note = ""
             if not file.searched:
@@ -788,14 +803,14 @@ class MainWindow(QMainWindow):
         if self.player:
             self.player.speed = self.speed.currentData()
 
-    def _show_video_frame(self) -> None:
+    def _show_video_frame(self, time: float | None = None) -> None:
         if not self.reader:
             return
         if self.resume and not self.timeline.isSliderDown():
             self.resume = False
             self._play_or_pause()
             return
-        self.time = self.reader.duration * self.timeline.value() / 1000
+        self.time = self.reader.duration * self.timeline.value() / 1000 if time is None else time
         try:
             pixels = self.reader.frame_at(self.time)
         except Exception as error:
@@ -1073,7 +1088,9 @@ class MainWindow(QMainWindow):
 
 
 def _clock(seconds: float) -> str:
-    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+    minutes, rest = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
 def _name(kind: str, number: int, drawn: bool) -> str:

@@ -644,3 +644,9 @@ def test_confirm_asks_the_other_model(monkeypatch, frame, face):
     assert not detector.confirm(frame, face)
     face.second = 0.8
     assert detector.confirm(frame, face)
+
+
+def test_seen_times_leave_out_the_margins():
+    analysis = track(lambda i: [walking(i)] if 20 <= i <= 30 else [])
+    person, = analysis.people
+    assert person.seen == (20, 30) and person.first < 20 and person.last > 30
