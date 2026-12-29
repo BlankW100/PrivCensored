@@ -6,14 +6,13 @@ FaceDetector, so the same tracking follows both through a video.
 """
 from __future__ import annotations
 
-from pathlib import Path
 
 import cv2
 import numpy as np
 
 from .detector import Face
+from .engine import Net
 
-MODEL_PATH = Path(__file__).parent / "models" / "nudenet_320n.onnx"
 PARTS = {"breasts": "Breasts", "genitals": "Genitals", "buttocks": "Buttocks", "male_chest": "Male chest"}
 # Column in the model's output -> our name.
 _CLASSES = {2: "buttocks", 3: "breasts", 4: "genitals", 5: "male_chest", 6: "buttocks", 14: "genitals"}
@@ -70,15 +69,16 @@ def pair_chests(parts: list[Face]) -> list[tuple[Face, Face | None]]:
 class BodyDetector:
     sure = 0.55  # a single sighting this confident is believed
 
-    def __init__(self, face_threshold: float = 0.6):
+    def __init__(self, face_threshold: float = 0.6, light: bool = False, gpu: bool = False):
         # Shares the sensitivity slider. A miss is worse than a false match here,
         # and this model gives lower scores than the face model.
         self.threshold = float(np.clip(face_threshold * 0.45, 0.12, 0.6))
+        self.light = light  # videos: a smaller picture and no close-ups
         self._frames = 0
-        model = np.frombuffer(MODEL_PATH.read_bytes(), np.uint8)
-        self._net = cv2.dnn.readNetFromONNX(model)
+        self._net = Net("nudenet_320n.onnx", gpu)
 
-    def _scan(self, frame: np.ndarray, box, least: float, size: int = 320, mirror: bool = False):
+    def _scan(self, frame: np.ndarray, box, least: float, size: int = 320, mirror: bool = False,
+              whole: bool = False):
         """Search one square crop, given as (x, y, side) in the frame.
 
         Returns the parts, and the faces as (x, y, female score, male score).
@@ -96,8 +96,7 @@ class BodyDetector:
         square[top : top + h, left : left + w] = cv2.resize(frame[ay:by, ax:bx], (w, h), interpolation=how)
         if mirror:
             square = np.ascontiguousarray(square[:, ::-1])
-        self._net.setInput(cv2.dnn.blobFromImage(square, 1 / 255, swapRB=True))
-        rows = self._net.forward()[0].T
+        rows = self._net.run(cv2.dnn.blobFromImage(square, 1 / 255, swapRB=True), whole)[0][0].T
         centres = rows[:, :4].copy()
         if mirror:
             centres[:, 0] = size - centres[:, 0]
@@ -173,7 +172,7 @@ class BodyDetector:
     def _search(self, frame: np.ndarray, scans, least: float) -> list[Face]:
         parts, faces = [], []
         for box, size, mirror in scans:
-            more, seen = self._scan(frame, box, least, size, mirror)
+            more, seen = self._scan(frame, box, least, size, mirror, whole=True)
             parts += more
             faces += seen
         parts = self._find_partners(frame, merge_parts(parts))
@@ -185,15 +184,18 @@ class BodyDetector:
         scans += [(tile, 320, False) for tile in self._tiles(frame)]
         return self._search(frame, scans, self.threshold)
 
+    def set_turn(self, number: int) -> None:
+        """Frames take turns with some searches. Say which turn is next."""
+        self._frames = number
+
     def detect_video(self, frame: np.ndarray, least: float | None = None) -> list[Face]:
         """The whole frame, plus one close-up per frame, taking turns."""
         least = self.threshold if least is None else min(self.threshold, 0.15)
         tiles = self._tiles(frame)
         self._frames += 1
-        scans = [
-            ((0, 0, max(frame.shape[:2])), 480, self._frames % 2 == 0),
-            (tiles[self._frames % len(tiles)], 320, False),
-        ]
+        scans = [((0, 0, max(frame.shape[:2])), 320 if self.light else 480, self._frames % 2 == 0)]
+        if not self.light:
+            scans.append((tiles[self._frames % len(tiles)], 320, False))
         return self._search(frame, scans, least)
 
     def confirm(self, _frame: np.ndarray, _part: Face) -> bool:

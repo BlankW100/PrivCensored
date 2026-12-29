@@ -11,7 +11,7 @@ from ..body import BodyDetector
 from ..detector import Face, FaceDetector
 from ..effects import Layer
 from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path
-from ..tracking import Analysis, join, search_video
+from ..tracking import Analysis, SearchSetup, join, search_video
 from .track_workers import AnalysisWorker
 
 
@@ -26,7 +26,7 @@ class Job:
     analysis: Analysis | None = None  # videos already searched
     earlier: Analysis | None = None  # choices to carry into a new search
     searchers: dict[str, AnalysisWorker] = field(default_factory=dict)  # running searches
-    rate: float = 0
+    setup: SearchSetup = SearchSetup()
 
 
 class ExportWorker(QThread):
@@ -114,7 +114,7 @@ class ExportWorker(QThread):
             found = searcher.result
         if found is None:
             found = search_video(
-                job.source, kind, job.threshold, job.rate, report, self.isInterruptionRequested
+                job.source, kind, job.threshold, job.setup, report, self.isInterruptionRequested
             )
             self.searched.emit(job.source, kind, found)
         # The window adds the same results itself, so work on a copy here.

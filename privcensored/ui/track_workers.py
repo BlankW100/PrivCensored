@@ -6,7 +6,8 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from ..media import Cancelled
-from ..tracking import Analysis, follow_box, search_video
+from ..engine import gpu_test
+from ..tracking import Analysis, SearchSetup, follow_box, search_video
 
 
 class _Worker(QThread):
@@ -29,10 +30,10 @@ class AnalysisWorker(_Worker):
     progress = Signal(int)
     ready = Signal(object)
 
-    def __init__(self, path: Path, kind: str, threshold: float, rate: float):
+    def __init__(self, path: Path, kind: str, threshold: float, setup: SearchSetup):
         super().__init__()
         self.path, self.kind = path, kind  # "face" or "body"
-        self.threshold, self.rate = threshold, rate
+        self.threshold, self.setup = threshold, setup
         self.part = 0.0
         self.result: Analysis | None = None
 
@@ -43,9 +44,16 @@ class AnalysisWorker(_Worker):
 
     def work(self) -> None:
         self.result = search_video(
-            self.path, self.kind, self.threshold, self.rate, self._report, self.isInterruptionRequested
+            self.path, self.kind, self.threshold, self.setup, self._report, self.isInterruptionRequested
         )
         self.ready.emit(self.result)
+
+
+class GpuTestWorker(_Worker):
+    ready = Signal(object)  # GpuTest
+
+    def work(self) -> None:
+        self.ready.emit(gpu_test())
 
 
 class FollowWorker(_Worker):

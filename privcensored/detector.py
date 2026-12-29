@@ -16,8 +16,9 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
+from .engine import Net
+
 MODEL_PATH = Path(__file__).parent / "models" / "yunet.onnx"
-CENTER_PATH = Path(__file__).parent / "models" / "centerface.onnx"
 
 # Where the five points sit in an average upright face box. Used for boxes the
 # user draws by hand, which have no detected points.
@@ -143,6 +144,16 @@ def mark_unsure(kept: list[Face], found: list[Face]) -> list[Face]:
     return kept
 
 
+def _tilt(face: Face) -> float:
+    """Degrees, from the line between the eyes."""
+    dx, dy = np.subtract(face.points[1], face.points[0])
+    return float(np.degrees(np.arctan2(dy, dx)))
+
+
+def _turned_by(a: float, b: float) -> float:
+    return abs((a - b + 180) % 360 - 180)
+
+
 class FaceDetector:
     """YuNet only understands fairly upright faces. Past about 30 degrees of tilt
     its eye and mouth points go wrong, and past 40 it finds nothing. Turned
@@ -156,15 +167,16 @@ class FaceDetector:
     TURNS = (45, -45, 90, -90, 135, -135, 180)
     VIDEO_TURNS = (45, -45, 90, -90)
 
-    def __init__(self, threshold: float = 0.6):
+    def __init__(self, threshold: float = 0.6, light: bool = False, gpu: bool = False):
         self.threshold = threshold
+        self.light = light  # videos: YuNet searches, CenterFace only gives second opinions
         self._frames = 0
         # Loading from memory avoids OpenCV's trouble with non-English paths.
         model = np.frombuffer(MODEL_PATH.read_bytes(), np.uint8)
         self._net = cv2.FaceDetectorYN.create(
             "onnx", model, np.empty(0, np.uint8), (320, 320), threshold, 0.3, 5000
         )
-        self._center = cv2.dnn.readNetFromONNX(np.frombuffer(CENTER_PATH.read_bytes(), np.uint8))
+        self._center = Net("centerface.onnx", gpu)
 
     @staticmethod
     def _turned(frame: np.ndarray, longest: int, degrees: float, offset):
@@ -225,8 +237,8 @@ class FaceDetector:
         picture, face = self._turned(frame, longest, degrees, offset)
         h, w = picture.shape[:2]
         in_h, in_w = -(-h // 32) * 32, -(-w // 32) * 32  # the model needs multiples of 32
-        self._center.setInput(cv2.dnn.blobFromImage(picture, 1.0, (in_w, in_h), swapRB=True))
-        heat, size, shift, marks = self._center.forward(self._center.getUnconnectedOutLayersNames())
+        blob = cv2.dnn.blobFromImage(picture, 1.0, (in_w, in_h), swapRB=True)
+        heat, size, shift, marks = self._center.run(blob, whole=longest >= 640)
         kx, ky = w / in_w, h / in_h
         least = self.threshold + (0.04 if degrees else 0) if least is None else least
         faces = []
@@ -313,6 +325,10 @@ class FaceDetector:
         kept = self._add_second(mark_unsure(merge(found), found), found)
         return sorted((f for f in kept if self.confirm(frame, f)), key=lambda f: f.x)
 
+    def set_turn(self, number: int) -> None:
+        """Frames take turns with some searches. Say which turn is next."""
+        self._frames = number
+
     def detect_video(self, frame: np.ndarray, least: float | None = None) -> list[Face]:
         """Fast search. Each frame also tries one turned copy, taking turns.
 
@@ -324,33 +340,84 @@ class FaceDetector:
         found = [f for size in sizes for f in self._scan(frame, size, least=low)]
         turn = self.VIDEO_TURNS[self._frames % len(self.VIDEO_TURNS)]
         self._frames += 1
-        found += self._scan(frame, 640, turn) + self._scan_center(frame, 640, least=low)
+        found += self._scan(frame, 640, turn)
+        if not self.light:
+            found += self._scan_center(frame, 640, least=low)
         found = drop_unconfirmed(found)
-        doubtful = [
-            f for f in merge(found)
-            if f.box_h > 50 and f.score >= self.threshold and self._doubtful(f)
-        ]
-        for face in sorted(doubtful, key=lambda f: -f.box_h)[:4]:
-            found += self._refine(frame, face)
+        if self.light and len(merge(found)) > 3:
+            # For a crowd, one look at everyone is quicker than one at each.
+            found += self._scan_center(frame, 640, least=low)
         kept = self._add_second(merge(found), found)
+        for face in sorted(kept, key=lambda f: -f.box_h)[:8]:
+            level = abs(_tilt(face)) < 6 and any(
+                f.center and not f.turn and abs(_tilt(f)) < 6 and same_face(f, face) for f in found
+            )
+            if not level and face.box_h > 36 and face.score >= self.threshold * 0.5:
+                kept[next(i for i, f in enumerate(kept) if f is face)] = self._level(frame, face)
         if least is None:
             kept = [f for f in kept if self.confirm(frame, f)]
         return sorted(kept, key=lambda f: f.x)
 
-    def look_near(self, frame: np.ndarray, face: Face, angle: float) -> Face | None:
-        """Search closely where a face should be, turned to its last known tilt."""
+    def _level(self, frame: np.ndarray, face: Face) -> Face:
+        """Correct the tilt of a face.
+
+        YuNet finds tilted faces but mostly places the points as if the head
+        were upright in the picture it was shown. CenterFace reads the tilt
+        well, and better the closer the view is to upright, so ask it again
+        with its own answer. Then let YuNet place the points in that view.
+        """
+        if face.points is None:
+            return face
+        crop, corner = self._around(frame, face)
+        if min(crop.shape[:2]) < 16:
+            return face
+        first = angle = _tilt(face)
+
+        def read(angle: float) -> tuple[float, float] | None:
+            seen = [
+                f for f in self._scan_center(crop, 160, angle, corner, 0.2)
+                if f.points is not None and same_face(f, face)
+            ]
+            best = max(seen, key=lambda f: f.score, default=None)
+            return best and (best.score, _tilt(best))
+
+        for _ in range(4):
+            # If it is too far off to be seen, try from both sides.
+            answer = read(angle) or max(filter(None, (read(angle - 30), read(angle + 30))), default=None)
+            if not answer:
+                return face
+            before, angle = angle, answer[1]
+            if _turned_by(angle, before) < 4:
+                break
+        if _turned_by(angle, first) < 4:
+            return face
+        views = [f for f in self._scan(crop, 224, angle, corner, min(0.45, self.threshold)) if same_face(f, face)]
+        better = max(views, key=lambda f: f.score, default=None)
+        if better is None or better.score < face.score - 0.15 or _turned_by(_tilt(better), angle) > 15:
+            return face
+        better.score = max(better.score, face.score)
+        better.second = face.second
+        return better
+
+    @staticmethod
+    def _around(frame: np.ndarray, face: Face) -> tuple[np.ndarray, tuple[int, int]]:
         reach = max(face.box_w, face.box_h) * 1.1
         cx, cy = face.centre
         x0, y0 = max(0, int(cx - reach)), max(0, int(cy - reach))
-        crop = frame[y0 : max(0, int(cy + reach) + 1), x0 : max(0, int(cx + reach) + 1)]
+        return frame[y0 : max(0, int(cy + reach) + 1), x0 : max(0, int(cx + reach) + 1)], (x0, y0)
+
+    def look_near(self, frame: np.ndarray, face: Face, angle: float) -> Face | None:
+        """Search closely where a face should be, turned to its last known tilt."""
+        crop, corner = self._around(frame, face)
         if min(crop.shape[:2]) < 16:
             return None
         least = min(0.45, self.threshold)
-        where = (crop, 224, float(np.degrees(angle)), (x0, y0), least)
+        where = (crop, 224, float(np.degrees(angle)), corner, least)
         found = [f for f in self._scan(*where) if same_face(f, face)]
         if not found:
             found = [f for f in self._scan_center(*where) if same_face(f, face)]
-        return max(found, key=lambda f: f.score, default=None)
+        best = max(found, key=lambda f: f.score, default=None)
+        return best and self._level(frame, best)
 
 
 class HoldFilter:

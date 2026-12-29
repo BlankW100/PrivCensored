@@ -7,10 +7,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import perf_counter
 
+import cv2
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
@@ -25,25 +26,20 @@ from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
     export_suffix, is_image, load_image, output_path, shrink,
 )
-from ..power import stay_awake
-from ..tracking import SEARCH_RATES, Analysis, join, make_thumb
+from ..power import POWER_LEVELS, searches_for, slots, stay_awake, threads_for
+from ..tracking import DETECTORS, Analysis, SearchSetup, join, make_thumb
 from .export_worker import ExportWorker, Job
 from .layer_panel import LayerPanel, copy_look
 from .people_strip import Card, PeopleStrip
 from .player import VIEW_SIDE, Player
 from .preview import Cover, Preview
 from .timeline import Timeline
-from .track_workers import AnalysisWorker, FollowWorker
+from .track_workers import AnalysisWorker, FollowWorker, GpuTestWorker
 
 DEFAULT_SENSITIVITY = 40
 SPEEDS = {"0.5x": 0.5, "1x": 1.0, "2x": 2.0, "4x": 4.0}
 SKIP_SECONDS = 5
 KIND_NAMES = {"face": "Faces", "body": "18+"}
-
-
-def automatic_searches() -> int:
-    """How many searches to run at once. One keeps about 4 threads busy."""
-    return max(2, min(4, (os.cpu_count() or 4) // 4))
 
 
 @dataclass
@@ -118,6 +114,7 @@ class MainWindow(QMainWindow):
         self.worker: ExportWorker | None = None
         self.searchers: dict[tuple[Path, str], AnalysisWorker] = {}  # running searches
         self.follower: FollowWorker | None = None
+        self.gpu_tester: GpuTestWorker | None = None
 
         self.panel = LayerPanel()
         self.panel.changed.connect(self._look_changed)
@@ -178,26 +175,47 @@ class MainWindow(QMainWindow):
         self.remove_button.setToolTip("Delete key. The file itself stays on your PC")
         self.remove_button.clicked.connect(self._remove_file)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Searches at once"))
-        self.at_once = QComboBox()
-        self.at_once.setAccessibleName("Searches at once")
-        self.at_once.setToolTip("More is faster on a PC with many cores, but uses more memory")
-        self.at_once.addItem(f"Auto ({automatic_searches()})", automatic_searches())
-        for number in (1, 2, 3, 4, 6):
-            self.at_once.addItem(str(number), number)
-        self.at_once.setCurrentIndex(max(0, self.at_once.findText(str(self.settings.value("at_once", "")))))
-        self.at_once.activated.connect(self._at_once_changed)
-        row.addWidget(self.at_once, 1)
-        box.addLayout(row)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Search speed"))
-        self.rate = self._option("search_speed", SEARCH_RATES)
-        self.rate.setToolTip(
-            "Fast looks at 12 to 24 moments per second and fills in the rest.\n"
-            "Careful looks at every frame. For videos added from now on"
+        row.addWidget(QLabel("Power"))
+        self.power = QSlider(Qt.Orientation.Horizontal)
+        self.power.setAccessibleName("Power")
+        self.power.setRange(0, len(POWER_LEVELS) - 1)
+        self.power.setPageStep(1)
+        self.power.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.power.setTickInterval(1)
+        self.power.setToolTip(
+            "How much of the processor the search may use. More is faster, but warmer and\n"
+            "louder, and other programs get slower. You can change it during a search"
         )
-        row.addWidget(self.rate, 1)
+        saved = str(self.settings.value("power", ""))
+        self.power.setValue(list(POWER_LEVELS).index(saved if saved in POWER_LEVELS else "Medium"))
+        self.power.valueChanged.connect(self._power_changed)
+        row.addWidget(self.power, 1)
         box.addLayout(row)
+        self.power_text = QLabel(objectName="hint")
+        box.addWidget(self.power_text)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Detector"))
+        self.detectors = self._option("detector", DETECTORS)
+        if not self.settings.contains("detector"):
+            self.detectors.setCurrentText("Standard")
+        self.detectors.setToolTip(
+            "Light: fastest, one main model per picture. For slower PCs and clear faces\n"
+            "Standard: two models together, best for masks and difficult angles\n"
+            "Thorough: the same on every single frame. Slowest, for very fast movement\n"
+            "For videos added from now on. Photos always get the full search"
+        )
+        row.addWidget(self.detectors, 1)
+        box.addLayout(row)
+        self.gpu = QCheckBox("Use graphics card")
+        self.gpu.setToolTip("Tests your graphics card first. It is used only if it is correct and faster")
+        self.gpu.setChecked(self.settings.value("gpu", False, type=bool))
+        self.gpu.clicked.connect(self._gpu_clicked)
+        box.addWidget(self.gpu)
+        self.again_button = QPushButton("Search this video again")
+        self.again_button.setToolTip("With the detector chosen above. Your choices are kept where they still fit")
+        self.again_button.clicked.connect(self._detect_again)
+        box.addWidget(self.again_button)
+        self._show_power()
         box.addWidget(self.add_button)
         box.addWidget(self.remove_button)
         return panel
@@ -708,9 +726,37 @@ class MainWindow(QMainWindow):
 
     # --- people in videos ---
 
-    def _at_once_changed(self, _index: int) -> None:
-        self.settings.setValue("at_once", self.at_once.currentText())
+    def _show_power(self) -> None:
+        level = list(POWER_LEVELS)[self.power.value()]
+        slots.set_limit(threads_for(level))
+        self.power_text.setText(f"{level}: up to {slots.limit} of {os.cpu_count() or slots.limit} threads")
+
+    def _power_changed(self, value: int) -> None:
+        self.settings.setValue("power", list(POWER_LEVELS)[value])
+        self._show_power()
         self._search_next()
+
+    def _setup(self) -> SearchSetup:
+        return self.detectors.currentData()._replace(gpu=self.gpu.isChecked())
+
+    def _gpu_clicked(self, on: bool) -> None:
+        self.settings.setValue("gpu", on)
+        if on and not self.gpu_tester:
+            self.gpu.setEnabled(False)
+            self.gpu.setText("Testing graphics card...")
+            self.gpu_tester = GpuTestWorker()
+            self.gpu_tester.ready.connect(self._gpu_tested)
+            self.gpu_tester.start()
+
+    def _gpu_tested(self, test) -> None:
+        self.gpu_tester.wait()
+        self.gpu_tester = None
+        self.gpu.setText("Use graphics card")
+        self.gpu.setEnabled(True)
+        self.gpu.setChecked(test.usable)
+        self.settings.setValue("gpu", test.usable)
+        text = test.text + (" It is used for videos you search from now on." if test.usable else "")
+        QMessageBox.information(self, "PrivCensored", text)
 
     def _search_next(self) -> None:
         """Start as many searches as allowed, the open video first."""
@@ -721,8 +767,12 @@ class MainWindow(QMainWindow):
             if (file.path, kind) not in self.searchers
         ]
         waiting.sort(key=lambda item: item[0] is not self.file)
-        for file, kind in waiting[: max(0, self.at_once.currentData() - len(self.searchers))]:
-            searcher = AnalysisWorker(file.path, kind, file.threshold, self.rate.currentData())
+        if not self.searchers and not self.player:
+            # Searches spread their pictures over the threads themselves.
+            # Everything else is fastest when OpenCV does that.
+            cv2.setNumThreads(1 if waiting else -1)
+        for file, kind in waiting[: max(0, searches_for(slots.limit) - len(self.searchers))]:
+            searcher = AnalysisWorker(file.path, kind, file.threshold, self._setup())
             self.searchers[file.path, kind] = searcher
             searcher.progress.connect(self._on_search_progress)
             searcher.ready.connect(self._on_search_done)
@@ -1015,6 +1065,7 @@ class MainWindow(QMainWindow):
         self.original.setEnabled(self.frame is not None)
         self.add_button.setEnabled(not busy)
         self.remove_button.setEnabled(bool(self.media) and not busy)
+        self.again_button.setEnabled(self.reader is not None and not busy)
         self.export_all_button.setVisible(not busy)
         self.export_all_button.setEnabled(len(self.media) > 1)
         self.export_button.setText("Cancel" if busy else "Export this file...")
@@ -1100,7 +1151,7 @@ class MainWindow(QMainWindow):
                 f.path, copy_look(f.layers), f.threshold, self._suffix(f), f.missing, f.faces,
                 f.analysis and replace(f.analysis), f.outdated,
                 {kind: self.searchers[f.path, kind] for kind in f.missing if (f.path, kind) in self.searchers},
-                self.rate.currentData(),
+                self._setup(),
             )
             for f in files
         ]
@@ -1139,6 +1190,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._stop_player()
         self._stop_follow()
+        if self.gpu_tester:
+            self.hide()
+            self.gpu_tester.wait()
         if self.worker:
             self.worker.requestInterruption()
             self.worker.wait()

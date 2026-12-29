@@ -1,7 +1,49 @@
-"""Keep working at full speed in the background, and stay awake while busy."""
+"""How much of the PC to use, also in the background, and staying awake while busy."""
 from __future__ import annotations
 
+import os
 import sys
+import threading
+
+# Name -> share of the processor.
+POWER_LEVELS = {"Low": 0.25, "Medium": 0.5, "High": 0.75, "Full": 1.0}
+
+
+class Slots:
+    """Limits how many pictures are examined at the same time, over all
+    searches. The limit can change while searches are running."""
+
+    def __init__(self, limit: int = 1):
+        self.limit = limit
+        self._used = 0
+        self._change = threading.Condition()
+
+    def set_limit(self, limit: int) -> None:
+        with self._change:
+            self.limit = max(1, limit)
+            self._change.notify_all()
+
+    def __enter__(self) -> None:
+        with self._change:
+            self._change.wait_for(lambda: self._used < self.limit)
+            self._used += 1
+
+    def __exit__(self, *_error) -> None:
+        with self._change:
+            self._used -= 1
+            self._change.notify()
+
+
+slots = Slots(os.cpu_count() or 1)
+
+
+def threads_for(level: str) -> int:
+    return max(1, round((os.cpu_count() or 4) * POWER_LEVELS[level]))
+
+
+def searches_for(threads: int) -> int:
+    """How many videos to search at once. Each one can use many threads."""
+    return max(1, min(4, -(-threads // 3)))
 
 
 def run_at_full_speed() -> None:

@@ -32,7 +32,8 @@ python3 -m venv .venv
 - Searches for faces and for 18+ parts separately. Tick only what you need, and only that
   search runs.
 - Keeps searching at full speed while minimised, and keeps the PC awake while it is busy.
-- Searches several videos at once in the background, while you work on other files.
+- Searches several videos at once in the background, while you work on other files. You choose
+  how much of the PC it may use.
 - Plays videos in the preview with the censoring on, at 0.5x to 4x speed (no sound).
   Click or drag the timeline to any moment, or skip 5 seconds with the arrow keys.
 - Leaves out metadata such as location, device and dates. Originals are never changed.
@@ -77,11 +78,23 @@ saved as presets.
 Export one file, or all of them as separate files or one ZIP. Video GIFs get very
 large, so keep them short and small.
 
-## Search speed
+## Speed and power
 
-- **Fast** (default) looks at 12 to 24 moments per second, more when someone moves or tilts
-  quickly, and fills in the frames between.
-- **Careful** looks at every frame. Use it if a fast video has gaps.
+**Power** sets how much of the processor a search may use: Low (a quarter), Medium (half,
+the default), High or Full. It can be changed during a search. More power also takes more
+memory: with 1080p videos about 1 GB at 4 threads, 2 to 2.5 GB at 8 and up to 4 GB at 12.
+
+**Detector** sets how closely videos are examined. Photos always get the full search.
+
+| | How it looks | Use it for |
+|---|---|---|
+| Light | YuNet, with CenterFace for second opinions, 12 to 24 times a second | Slower PCs, clear faces |
+| Standard | Both models together, 12 to 24 times a second | Masks, difficult angles |
+| Thorough | Both models on every frame | Very fast movement |
+
+**Use graphics card** (Windows, off by default, experimental) moves the heaviest model to a
+DirectX 12 graphics card. The app tests the card first, and uses it only if the results are
+right and faster. **Search this video again** repeats a search with other settings.
 
 ## Privacy label
 

@@ -10,11 +10,15 @@ which may only continue a person who is already being followed.
 """
 from __future__ import annotations
 
+import os
+import threading
 from bisect import bisect_left
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import cv2
 import numpy as np
@@ -23,6 +27,7 @@ from .body import CHESTS, BodyDetector, same_sort
 from .detector import Face, FaceDetector, Nudge, iou, same_face
 from .effects import _difference, face_angle, points_reliable
 from .media import Cancelled, VideoReader
+from .power import slots
 
 LOW_SCORE = 0.3  # weak detections may continue a track, never start one
 MAX_GAP = 1.0  # seconds a face may be lost before it counts as gone
@@ -31,10 +36,25 @@ LEAD = 0.5  # seconds a cover starts early and stays late
 CUT_LEVEL = 30  # average brightness change that counts as a new scene
 DRAWN_REACH = 10.0  # seconds a hand-drawn box is followed, each way
 FLOW_SIDE = 480
-SIDE_STEP = 0.025  # how much better a different tilt must score to be believed
 # Moments examined per second. People do not move far in 1/12 of a second, so the
 # frames between are filled in. 0 examines every frame.
-SEARCH_RATES = {"Fast": 12, "Careful": 0}
+MAX_HELPERS = 12  # threads that examine pictures ahead of the tracking, per search
+AHEAD_BYTES = 100_000_000  # pictures kept in memory for them
+
+
+class SearchSetup(NamedTuple):
+    """Which models look at a video, and how often."""
+
+    rate: float = 0  # moments per second, 0 for every frame
+    light: bool = False
+    gpu: bool = False
+
+
+DETECTORS = {
+    "Light": SearchSetup(12, light=True),
+    "Standard": SearchSetup(12),
+    "Thorough": SearchSetup(0),
+}
 
 
 @dataclass
@@ -349,14 +369,17 @@ class Tracker:
         """Is it time to examine a frame again?"""
         if not rate or not self.steps:
             return True
-        if any(track.hurried for track in self.active):
-            rate *= 2  # someone moves or tilts fast, or was just lost
-        return time - self.times[self.steps[-1]] >= 0.999 / rate
+        return time - self.times[self.steps[-1]] >= 0.999 / self.wanted_rate(rate)
+
+    def wanted_rate(self, rate: float) -> float:
+        """Twice as often when someone moves or tilts fast, or was just lost."""
+        return rate * 2 if any(track.hurried for track in self.active) else rate
 
     def skip_frame(self, time: float) -> None:
         self.times.append(time)
 
-    def add_frame(self, time: float, frame: np.ndarray, cut: bool | None = None) -> None:
+    def add_frame(self, time: float, frame: np.ndarray, cut: bool | None = None, found: list[Face] | None = None) -> None:
+        """`found` is what the detector saw, if it was asked already."""
         index = len(self.times)
         self.times.append(time)
         if cut is None:
@@ -376,7 +399,8 @@ class Tracker:
         while time - self._grays[0][1] > FOLLOW:
             self._grays.popleft()
 
-        found = self.detector.detect_video(frame, self.low)
+        if found is None:
+            found = self.detector.detect_video(frame, self.low)
         strong = [f for f in found if f.score >= self.detector.threshold]
         weak = [f for f in found if f.score < self.detector.threshold]
         pairs, lost, new = _match(self.active, strong, time, 0.0)
@@ -453,26 +477,15 @@ class Tracker:
             track.followed[i] = face
 
     def _straighten(self, frame, pairs):
-        """Look again at tilted faces, turned to the tilt they had a moment ago.
-
-        The plain search still finds these faces, but puts the eyes in the wrong
-        place. Seen upright, the points are right.
-        """
+        """Heads do not jump to another tilt. If one seems to, look again from
+        the tilt it had a moment ago."""
         result = []
-        biggest = sorted(pairs, key=lambda p: -p[1].box_h)[:8]
         for track, face in pairs:
             tilt = face_angle(track.last_face)
-            if abs(np.degrees(tilt)) > 8 and any(face is f for _, f in biggest):
-                # Also a little to both sides, or the tilt lags behind a head
-                # that is turning back.
-                seen = [
-                    (view.score - (SIDE_STEP if turn else 0), view)
-                    for turn in (0.0, -0.45, 0.45)
-                    if (view := self.detector.look_near(frame, face, tilt + turn))
-                ]
-                better = max(seen, key=lambda item: item[0], default=(0, None))[1]
-                if better and better.score > face.score - 0.05:
-                    face = better
+            if face.kind == "face" and abs(_difference(face_angle(face), tilt)) > 0.35:
+                again = self.detector.look_near(frame, face, tilt)
+                if again and again.score > face.score - 0.1:
+                    face = again
             result.append((track, face))
         return result
 
@@ -636,15 +649,18 @@ def analyse(
     progress: Callable[[float], None] = lambda _: None,
     cancelled: Callable[[], bool] = lambda: False,
     rate: float = 0,
+    helper: Callable[[], FaceDetector | BodyDetector] | None = None,
 ) -> Analysis:
+    """`helper` makes more detectors like `detector`. With it, several threads
+    examine pictures ahead of the tracking, which itself has to go in order."""
     reader = VideoReader(path)
     try:
         tracker = Tracker(detector)
-        for time, picture in reader.play_from(0.0):
-            if cancelled():
-                raise Cancelled()
-            cut = tracker.new_scene(picture.tiny())
-            if cut or tracker.due(time, rate):
+        for time, picture, cut, ahead in _look_ahead(reader, tracker, rate, helper, cancelled):
+            if ahead:
+                pixels, found = ahead
+                tracker.add_frame(time, pixels, cut, found.result())
+            elif cut or tracker.due(time, rate):
                 tracker.add_frame(time, picture(), cut)
             else:
                 tracker.skip_frame(time)
@@ -658,17 +674,119 @@ def analyse(
         reader.close()
 
 
+class _SharedDetectors:
+    """Detectors take over 100 MB each, so all searches share them. There are
+    never more than the power setting allows to work at the same time."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._idle: list[tuple[object, FaceDetector | BodyDetector]] = []
+        self._busy = 0
+        self._searches = 0
+
+    def join(self) -> None:
+        with self._lock:
+            self._searches += 1
+
+    def leave(self) -> None:
+        with self._lock:
+            self._searches -= 1
+            if not self._searches:
+                self._idle.clear()
+
+    @contextmanager
+    def borrow(self, make):
+        """`make` creates a detector. Equal ones can stand in for each other."""
+        with self._lock:
+            self._busy += 1
+            place = next((i for i, (kind, _) in enumerate(self._idle) if kind == make), None)
+            detector = None if place is None else self._idle.pop(place)[1]
+            while self._idle and self._busy + len(self._idle) > slots.limit:
+                self._idle.pop(0)
+        try:
+            detector = detector or make()
+            yield detector
+        finally:
+            with self._lock:
+                self._busy -= 1
+                if detector:
+                    self._idle.append((make, detector))
+
+
+_shared = _SharedDetectors()
+
+
+@dataclass(frozen=True)
+class _Make:
+    """Creates detectors. Two of these are equal if their detectors are alike."""
+
+    kind: str
+    threshold: float
+    setup: SearchSetup
+
+    def __call__(self) -> FaceDetector | BodyDetector:
+        detector = FaceDetector if self.kind == "face" else BodyDetector
+        return detector(self.threshold, self.setup.light, self.setup.gpu)
+
+
+def _look_ahead(reader: VideoReader, tracker: Tracker, rate: float, helper, cancelled):
+    """Yield (time, picture, cut, None or (pixels, coming results)) in order."""
+    if helper is None:
+        for time, picture in reader.play_from(0.0):
+            if cancelled():
+                raise Cancelled()
+            yield time, picture, tracker.new_scene(picture.tiny()), None
+        return
+
+    def examine(pixels: np.ndarray, number: int) -> list[Face]:
+        with slots:
+            if cancelled():
+                raise Cancelled()
+            with _shared.borrow(helper) as detector:
+                detector.set_turn(number)
+                return detector.detect_video(pixels, tracker.low)
+
+    threads = min(MAX_HELPERS, os.cpu_count() or 1)
+    pool = ThreadPoolExecutor(threads)
+    waiting: deque = deque()
+    number, pending, last = 0, 0, None
+    _shared.join()
+    try:
+        for time, picture in reader.play_from(0.0):
+            if cancelled():
+                raise Cancelled()
+            cut, ahead = tracker.new_scene(picture.tiny()), None
+            if cut or last is None or not rate or time - last >= 0.999 / tracker.wanted_rate(rate):
+                pixels, last = picture(), time
+                ahead = pixels, pool.submit(examine, pixels, number)
+                number, pending = number + 1, pending + 1
+                most = max(1, min(threads, slots.limit) + 1)
+                most = min(most, max(2, AHEAD_BYTES // pixels.nbytes))
+            waiting.append((time, picture, cut, ahead))
+            while pending > most or (waiting and not waiting[0][3]):
+                item = waiting.popleft()
+                pending -= item[3] is not None
+                yield item
+        while waiting:
+            if cancelled():
+                raise Cancelled()
+            yield waiting.popleft()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+        _shared.leave()
+
+
 def search_video(
     path: str | Path,
     kind: str,
     threshold: float,
-    rate: float = 0,
+    setup: SearchSetup = SearchSetup(),
     progress: Callable[[float], None] = lambda _: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Analysis:
     """Search for one kind of thing: "face" or "body". See `join`."""
-    detector = FaceDetector(threshold) if kind == "face" else BodyDetector(threshold)
-    return analyse(path, detector, progress, cancelled, rate)
+    make = _Make(kind, threshold, setup)
+    return analyse(path, make(), progress, cancelled, setup.rate, make)
 
 
 def join(current: Analysis | None, found: Analysis, kind: str, earlier: Analysis | None = None) -> Analysis:

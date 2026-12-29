@@ -729,3 +729,55 @@ def test_examining_fewer_frames_still_covers_all():
     for i in range(60):
         face, = analysis.faces_at(i / 30)
         assert face.centre[0] == pytest.approx(walking(i).centre[0], abs=3)
+
+
+def test_searches_share_detectors_within_the_power_limit():
+    from privcensored.power import slots
+    from privcensored.tracking import _SharedDetectors
+
+    made, before = [], slots.limit
+    make = lambda: made.append(1) or object()
+    shared = _SharedDetectors()
+    try:
+        slots.set_limit(2)
+        shared.join()
+        for _ in range(5):
+            with shared.borrow(make), shared.borrow(make):
+                pass
+        assert len(made) == 2
+        slots.set_limit(1)
+        with shared.borrow(make):
+            assert not shared._idle
+        shared.leave()
+        assert not shared._idle
+    finally:
+        slots.set_limit(before)
+
+
+def test_looking_ahead_keeps_every_frame_in_order(tmp_path):
+    from privcensored.tracking import SearchSetup, search_video
+
+    path = tmp_path / "a.mp4"
+    make_video(path, frames=30)
+    for setup in (SearchSetup(12, True), SearchSetup(0)):
+        found = search_video(path, "face", 0.6, setup)
+        assert len(found.times) == 30 and found.times == sorted(found.times)
+
+
+def test_power_levels():
+    from privcensored.power import searches_for
+
+    assert [searches_for(n) for n in (1, 4, 8, 16)] == [1, 2, 3, 4]
+
+
+def test_no_graphics_card_falls_back_to_the_processor(monkeypatch):
+    from privcensored import engine
+
+    monkeypatch.setattr(engine, "_result", engine.GpuTest(True, "pretend"))
+
+    def broken(*_):
+        raise RuntimeError("no card")
+
+    monkeypatch.setattr(engine._CardModel, "get", broken)
+    blob = np.zeros((1, 3, 64, 64), np.float32)
+    assert len(engine.Net("centerface.onnx", gpu=True).run(blob, whole=True)) == 4
