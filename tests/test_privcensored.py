@@ -551,8 +551,9 @@ def test_body_parts_join_the_people_of_a_video():
     faces = track(lambda i: [walking(i)])
     faces.visible = frozenset({1})
     parts = track(lambda i: [part("breasts", 100 + i), part("breasts", 170 + i), part("genitals", 135 + i)])
-    result = join(faces, (None, parts), None)
-    assert result.has_body and [p.kind for p in result.people].count("breasts") == 2
+    result = join(join(None, faces, "face"), parts, "body")
+    result.visible = frozenset({1})
+    assert result.searched == {"face", "body"} and [p.kind for p in result.people].count("breasts") == 2
     assert len({p.number for p in result.people}) == 4 and result.visible == {1}
 
 
@@ -699,3 +700,32 @@ def test_following_never_grows_the_cover_much(monkeypatch):
 
     person, = track(seen, frames=100).people
     assert max(f.box_w for f in person.faces.values()) < 60 * 1.6
+
+
+def test_searches_join_in_any_order_and_keep_choices():
+    faces, parts = (track(lambda i: [walking(i)]) for _ in range(2))
+    parts = track(lambda i: [part("breasts", 100 + i)])
+    first = join(None, parts, "body")
+    assert first.searched == {"body"}
+    first.visible = frozenset({1})
+    both = join(first, faces, "face")
+    assert [p.kind for p in both.people] == ["breasts", "face"] and both.visible == {1}
+    again = join(None, track(lambda i: [part("breasts", 100 + i)]), "body", earlier=both)
+    assert again.visible == {1}
+
+
+def test_examining_fewer_frames_still_covers_all():
+    tracker = Tracker(FakeDetector(lambda _: []))
+    tracker.detector.script = lambda _: [walking(len(tracker.times) - 1)]
+    blank = np.zeros((360, 640, 3), np.uint8)
+    for i in range(60):
+        time = i / 30
+        if tracker.due(time, 10):
+            tracker.add_frame(time, blank)
+        else:
+            tracker.skip_frame(time)
+    analysis = tracker.finish()
+    assert tracker.detector.calls < 40
+    for i in range(60):
+        face, = analysis.faces_at(i / 30)
+        assert face.centre[0] == pytest.approx(walking(i).centre[0], abs=3)
