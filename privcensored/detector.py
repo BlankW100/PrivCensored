@@ -1,4 +1,7 @@
-"""Offline face detection with YuNet.
+"""Offline face detection with two models, YuNet and CenterFace.
+
+YuNet is fast and places the eyes precisely. CenterFace finds faces that YuNet
+misses, above all people wearing masks.
 
 YuNet is most reliable on faces of roughly 10 to 300 pixels, so each frame is
 scanned at two sizes: a large pass for distant faces and a small pass for
@@ -8,17 +11,29 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2
 import numpy as np
 
 MODEL_PATH = Path(__file__).parent / "models" / "yunet.onnx"
+CENTER_PATH = Path(__file__).parent / "models" / "centerface.onnx"
 
 # Where the five points sit in an average upright face box. Used for boxes the
 # user draws by hand, which have no detected points.
 _TYPICAL_POINTS = np.array(
     [[0.30, 0.40], [0.70, 0.40], [0.50, 0.60], [0.34, 0.78], [0.66, 0.78]], np.float32
 )
+
+
+class Nudge(NamedTuple):
+    """A hand-made change to a cover, relative to the face, so it moves along."""
+
+    dx: float = 0.0  # in face widths, along the head's tilt
+    dy: float = 0.0
+    sx: float = 1.0  # size
+    sy: float = 1.0
+    turn: float = 0.0  # radians
 
 
 @dataclass
@@ -38,6 +53,10 @@ class Face:
     box_w: float = 0.0
     box_h: float = 0.0
     person: int = -1  # number given by tracking
+    unsure: bool = False  # the searches disagree about where the eyes are
+    kind: str = "face"  # or a body part, see body.py
+    # The user's own changes to a cover: region -> Nudge.
+    adjust: dict[str, "Nudge"] = field(default_factory=dict)
     seen: float = 0.0  # box width in the searched copy, in pixels
 
     def __post_init__(self):
@@ -73,6 +92,8 @@ def iou(a: Face, b: Face) -> float:
 
 
 def same_face(a: Face, b: Face) -> bool:
+    if a.kind != b.kind:
+        return False
     if iou(a, b) > 0.35:
         return True
     (ax, ay), (bx, by) = a.centre, b.centre
@@ -102,14 +123,34 @@ def drop_unconfirmed(faces: list[Face]) -> list[Face]:
     ]
 
 
+def mark_unsure(kept: list[Face], found: list[Face]) -> list[Face]:
+    """Flag faces whose eyes were placed differently by an almost equal match.
+
+    This happens with masks, hands and faces lying down. An eye or mouth bar
+    would then be a guess, so the whole face is covered instead.
+    """
+    for face in kept:
+        size = min(face.box_w, face.box_h)
+        eyes = face.points[:2].mean(0)
+        face.unsure = any(
+            other.score > face.score - 0.08
+            and same_face(other, face)
+            and np.hypot(*(other.points[:2].mean(0) - eyes)) > 0.35 * size
+            for other in found if other is not face
+        )
+    return kept
+
+
 class FaceDetector:
     """YuNet only understands fairly upright faces. Past about 30 degrees of tilt
     its eye and mouth points go wrong, and past 40 it finds nothing. Turned
     copies of the picture are searched as well, and the best match wins.
     """
 
+    sure = 0.75  # a single sighting this confident is believed
     VIDEO_SIZES = (1280, 480)
     PHOTO_SIZES = (2560, 1280, 480)
+    SCORES = (0.0, 0.15, 0.35, 1.0), (0.0, 0.35, 0.6, 0.95)  # CenterFace -> YuNet
     TURNS = (45, -45, 90, -90, 135, -135, 180)
     VIDEO_TURNS = (45, -45, 90, -90)
 
@@ -121,10 +162,11 @@ class FaceDetector:
         self._net = cv2.FaceDetectorYN.create(
             "onnx", model, np.empty(0, np.uint8), (320, 320), threshold, 0.3, 5000
         )
+        self._center = cv2.dnn.readNetFromONNX(np.frombuffer(CENTER_PATH.read_bytes(), np.uint8))
 
-    def _scan(self, frame: np.ndarray, longest: int, degrees: float = 0, offset=(0, 0),
-              least: float | None = None) -> list[Face]:
-        """One search of the frame, resized to `longest` and turned by `degrees`."""
+    @staticmethod
+    def _turned(frame: np.ndarray, longest: int, degrees: float, offset):
+        """A copy resized to `longest` and turned, and the way back to the frame."""
         height, width = frame.shape[:2]
         scale = min(1.0, longest / max(height, width))
         turn = np.radians(degrees)
@@ -143,30 +185,61 @@ class FaceDetector:
             picture = cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_AREA)
         else:
             picture = np.ascontiguousarray(frame)
-
-        self._net.setInputSize((out_w, out_h))
-        # Turned copies are more likely to show false faces, so ask for more.
-        if least is None:
-            least = min(0.95, self.threshold + (0.1 if degrees else 0))
-        self._net.setScoreThreshold(least)
-        rows = self._net.detect(picture)[1]
-        faces = []
         back = np.array([[cos, -sin], [sin, cos]])
 
         def to_frame(points):
             points = np.asarray(points, np.float64) - [out_w / 2, out_h / 2]
             return points @ back.T / scale + [width / 2 + offset[0], height / 2 + offset[1]]
 
-        for row in rows if rows is not None else ():
-            x, y, w, h = map(float, row[:4])
-            points = to_frame(row[4:14].reshape(5, 2)).astype(np.float32)
+        def face(x, y, w, h, points, score) -> Face:
             corners = to_frame([[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
             (x0, y0), (x1, y1) = corners.min(0), corners.max(0)
-            faces.append(
-                Face(float(x0), float(y0), float(x1 - x0), float(y1 - y0), points, float(row[14]),
-                     turn=float(turn), box_w=w / scale, box_h=h / scale, seen=w)
+            return Face(
+                float(x0), float(y0), float(x1 - x0), float(y1 - y0), to_frame(points).astype(np.float32),
+                float(score), turn=float(turn), box_w=float(w / scale), box_h=float(h / scale), seen=float(w),
             )
-        return faces
+
+        return picture, face
+
+    def _least(self, degrees: float) -> float:
+        # Turned copies are more likely to show false faces, so ask for more.
+        return min(0.95, self.threshold + (0.1 if degrees else 0))
+
+    def _scan(self, frame: np.ndarray, longest: int, degrees: float = 0, offset=(0, 0),
+              least: float | None = None) -> list[Face]:
+        """One search with YuNet."""
+        picture, face = self._turned(frame, longest, degrees, offset)
+        self._net.setInputSize(picture.shape[1::-1])
+        self._net.setScoreThreshold(self._least(degrees) if least is None else least)
+        rows = self._net.detect(picture)[1]
+        return [
+            face(*map(float, row[:4]), row[4:14].reshape(5, 2), row[14])
+            for row in (rows if rows is not None else ())
+        ]
+
+    def _scan_center(self, frame: np.ndarray, longest: int, degrees: float = 0, offset=(0, 0),
+                     least: float | None = None) -> list[Face]:
+        """One search with CenterFace."""
+        picture, face = self._turned(frame, longest, degrees, offset)
+        h, w = picture.shape[:2]
+        in_h, in_w = -(-h // 32) * 32, -(-w // 32) * 32  # the model needs multiples of 32
+        self._center.setInput(cv2.dnn.blobFromImage(picture, 1.0, (in_w, in_h), swapRB=True))
+        heat, size, shift, marks = self._center.forward(self._center.getUnconnectedOutLayersNames())
+        kx, ky = w / in_w, h / in_h
+        least = self.threshold + (0.04 if degrees else 0) if least is None else least
+        faces = []
+        # Its scores run lower: 0.35 means about what 0.6 means for YuNet.
+        for y, x in zip(*np.where(heat[0, 0] >= max(0.15, np.interp(least, *self.SCORES[::-1])))):
+            score = float(np.interp(heat[0, 0, y, x], *self.SCORES))
+            bh, bw = np.exp(size[0, 0, y, x]) * 4, np.exp(size[0, 1, y, x]) * 4
+            left = (x + shift[0, 1, y, x] + 0.5) * 4 - bw / 2
+            top = (y + shift[0, 0, y, x] + 0.5) * 4 - bh / 2
+            points = [
+                [(left + marks[0, 2 * k + 1, y, x] * bw) * kx, (top + marks[0, 2 * k, y, x] * bh) * ky]
+                for k in range(5)
+            ]
+            faces.append(face(left * kx, top * ky, bw * kx, bh * ky, points, score))
+        return merge(faces)
 
     def _refine(self, frame: np.ndarray, face: Face) -> list[Face]:
         """Search around one doubtful face at a few angles to correct its points."""
@@ -190,11 +263,15 @@ class FaceDetector:
         sizes = sorted({min(size, longest) for size in self.PHOTO_SIZES})
         found = [f for size in sizes for f in self._scan(frame, size)]
         found += [f for d in self.TURNS for size in sizes[:2] for f in self._scan(frame, size, d)]
+        for size in sorted({min(size, longest) for size in (1280, 640, 400)}):
+            found += self._scan_center(frame, size)
+            if size <= 640:
+                found += [f for d in self.TURNS for f in self._scan_center(frame, size, d)]
         found = drop_unconfirmed(found)
         for face in merge(found):
             if face.box_h > 24 and self._doubtful(face) and not face.turn:
                 found += self._refine(frame, face)
-        return sorted(merge(found), key=lambda f: f.x)
+        return sorted(mark_unsure(merge(found), found), key=lambda f: f.x)
 
     def detect_video(self, frame: np.ndarray, least: float | None = None) -> list[Face]:
         """Fast search. Each frame also tries one turned copy, taking turns.
@@ -207,7 +284,8 @@ class FaceDetector:
         found = [f for size in sizes for f in self._scan(frame, size, least=low)]
         turn = self.VIDEO_TURNS[self._frames % len(self.VIDEO_TURNS)]
         self._frames += 1
-        found = drop_unconfirmed(found + self._scan(frame, 640, turn))
+        found += self._scan(frame, 640, turn) + self._scan_center(frame, 640, least=low)
+        found = drop_unconfirmed(found)
         doubtful = [
             f for f in merge(found)
             if f.box_h > 50 and f.score >= self.threshold and self._doubtful(f)
@@ -225,10 +303,10 @@ class FaceDetector:
         if min(crop.shape[:2]) < 16:
             return None
         least = min(0.45, self.threshold)
-        found = [
-            f for f in self._scan(crop, 224, float(np.degrees(angle)), (x0, y0), least)
-            if same_face(f, face)
-        ]
+        where = (crop, 224, float(np.degrees(angle)), (x0, y0), least)
+        found = [f for f in self._scan(*where) if same_face(f, face)]
+        if not found:
+            found = [f for f in self._scan_center(*where) if same_face(f, face)]
         return max(found, key=lambda f: f.score, default=None)
 
 
