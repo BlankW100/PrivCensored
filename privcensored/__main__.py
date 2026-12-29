@@ -8,8 +8,8 @@ from .ui.theme import apply_theme
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("FaceVeil")
-    app.setOrganizationName("FaceVeil")
+    app.setApplicationName("PrivCensored")
+    app.setOrganizationName("PrivCensored")
     apply_theme(app)
     window = MainWindow()
     window.show()

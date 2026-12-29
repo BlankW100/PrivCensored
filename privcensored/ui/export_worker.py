@@ -37,7 +37,7 @@ class ExportWorker(QThread):
         count, stopped = 0, False
         try:
             if self.mode == "zip":
-                with tempfile.TemporaryDirectory(prefix="faceveil_") as folder:
+                with tempfile.TemporaryDirectory(prefix="privcensored_") as folder:
                     self._run_jobs(Path(folder), saved, notes)
                     if saved:
                         self.progress.emit(99, self.target.name)

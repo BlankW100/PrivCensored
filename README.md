@@ -1,6 +1,6 @@
-# FaceVeil
+# PrivCensored
 
-FaceVeil finds faces in photos and videos and censors them. It runs entirely on
+PrivCensored finds faces in photos and videos and censors them. It runs entirely on
 your own PC: no account, no upload, and no network calls from the app.
 
 ## Run it (Windows)
@@ -15,7 +15,7 @@ On macOS or Linux:
 ```
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m faceveil
+.venv/bin/python -m privcensored
 ```
 
 ## What it does
@@ -102,9 +102,9 @@ python -m pytest
 
 ## Credits
 
-FaceVeil's code is under the MIT licence. It uses the
+PrivCensored's code is under the MIT licence. It uses the
 [YuNet](https://github.com/opencv/opencv_zoo) face model (MIT, see
-`faceveil/models/YUNET_LICENSE`) and [Noto Emoji](https://github.com/googlefonts/noto-emoji)
-images (see `faceveil/emoji/LICENSE`). Qt for Python is under the LGPL, and the
+`privcensored/models/YUNET_LICENSE`) and [Noto Emoji](https://github.com/googlefonts/noto-emoji)
+images (see `privcensored/emoji/LICENSE`). Qt for Python is under the LGPL, and the
 PyAV package bundles FFmpeg with the GPL x264 encoder. Check those terms before
 distributing a packaged build.

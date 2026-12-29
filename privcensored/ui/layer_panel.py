@@ -47,6 +47,13 @@ def presets_file() -> Path:
     return Path(folder) / "presets.json"
 
 
+def presets_to_read() -> Path:
+    """The app was called FaceVeil before 0.3, so pick up looks saved then."""
+    current = presets_file()
+    old = current.parents[2] / "FaceVeil" / "FaceVeil" / "presets.json"
+    return old if old.is_file() and not current.exists() else current
+
+
 class LayerPanel(QFrame):
     changed = Signal()
     use_everywhere = Signal()
@@ -325,7 +332,7 @@ class LayerPanel(QFrame):
         try:
             load_picture(path)
         except (OSError, ValueError):
-            QMessageBox.warning(self, "FaceVeil", "That image could not be opened.")
+            QMessageBox.warning(self, "PrivCensored", "That image could not be opened.")
             return
         self._set("image_path", path, rebuild=True)
 
@@ -333,7 +340,7 @@ class LayerPanel(QFrame):
 
     def _load_presets(self) -> dict[str, list[Layer]]:
         try:
-            data = json.loads(presets_file().read_text("utf-8"))
+            data = json.loads(presets_to_read().read_text("utf-8"))
             return {name: [Layer.from_dict(d) for d in layers] for name, layers in data.items()}
         except (OSError, ValueError, AttributeError, TypeError):
             return {}
@@ -356,7 +363,7 @@ class LayerPanel(QFrame):
         if not ok or not name:
             return
         if name in BUILT_IN:
-            QMessageBox.information(self, "FaceVeil", "That name is used by a built-in preset. Try another.")
+            QMessageBox.information(self, "PrivCensored", "That name is used by a built-in preset. Try another.")
             return
         self.saved[name] = copy_look(self.layers)
         path = presets_file()
@@ -366,6 +373,6 @@ class LayerPanel(QFrame):
                 json.dumps({n: [l.to_dict() for l in ls] for n, ls in self.saved.items()}, indent=2), "utf-8"
             )
         except OSError as error:
-            QMessageBox.warning(self, "FaceVeil", f"The preset could not be saved: {error}")
+            QMessageBox.warning(self, "PrivCensored", f"The preset could not be saved: {error}")
         self._fill_presets()
         self.preset_box.setCurrentText(name)

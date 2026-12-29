@@ -7,12 +7,12 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from faceveil.detector import Face, FaceDetector, HoldFilter, drop_unconfirmed, merge
-from faceveil.effects import (
+from privcensored.detector import Face, FaceDetector, HoldFilter, drop_unconfirmed, merge
+from privcensored.effects import (
     EFFECTS, MEDIUM, NONE, REGIONS, STRONG, WEAK, Layer, apply_layers, emoji_names, privacy_level,
     region_areas,
 )
-from faceveil.media import (
+from privcensored.media import (
     export_photo, export_suffix, export_video, load_image, make_zip, output_path, save_image,
 )
 
@@ -330,7 +330,7 @@ def test_mouth_bar_uses_the_mouth_not_the_eyes(face):
 def test_own_image_is_cut_to_a_square(tmp_path, frame, face):
     path = tmp_path / "wide.png"
     Image.new("RGB", (300, 100), "lime").save(path)
-    from faceveil.effects import load_picture
+    from privcensored.effects import load_picture
 
     assert load_picture(path).shape == (100, 100, 4)
     layer = Layer(effect="image", image_path=str(path))

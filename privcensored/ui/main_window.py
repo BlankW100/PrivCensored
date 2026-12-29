@@ -47,7 +47,7 @@ class MediaFile:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("FaceVeil")
+        self.setWindowTitle("PrivCensored")
         self.resize(1280, 820)
         self.setAcceptDrops(True)
         self.settings = QSettings()
@@ -221,7 +221,7 @@ class MainWindow(QMainWindow):
         if first is not None:
             self.files.setCurrentRow(first)
         elif paths:
-            self._say("Nothing new to add. FaceVeil opens JPG, PNG, WebP, MP4, MOV, MKV, AVI and WebM.")
+            self._say("Nothing new to add. PrivCensored opens JPG, PNG, WebP, MP4, MOV, MKV, AVI and WebM.")
         self._update_state(info=first is not None)
 
     def _choose_files(self) -> None:
@@ -498,7 +498,7 @@ class MainWindow(QMainWindow):
                 problem = "uses 'Own image' but has no image yet. Upload one first."
             else:
                 continue
-            QMessageBox.information(self, "FaceVeil", f"{file.path.name} {problem}")
+            QMessageBox.information(self, "PrivCensored", f"{file.path.name} {problem}")
             return False
         return True
 
@@ -536,7 +536,7 @@ class MainWindow(QMainWindow):
             if folder:
                 self._start(self.media, Path(folder), "folder")
         elif box.clickedButton() is zipped:
-            start = output_path("FaceVeil", self._last_folder(), ".zip")
+            start = output_path("PrivCensored", self._last_folder(), ".zip")
             name, _ = QFileDialog.getSaveFileName(self, "Export as ZIP", str(start), "ZIP (*.zip)")
             if name:
                 target = Path(name)
@@ -569,7 +569,7 @@ class MainWindow(QMainWindow):
         self.worker = None
         self._update_state()
         box = QMessageBox(self)
-        box.setWindowTitle("FaceVeil")
+        box.setWindowTitle("PrivCensored")
         box.setText(
             ("Export cancelled. " if cancelled else "") + f"{count} file{'' if count == 1 else 's'} saved."
         )

@@ -18,7 +18,7 @@ dist/
 *.webm
 *.m4v
 exports/
-!faceveil/emoji/*.png
+!privcensored/emoji/*.png
 
 # Editors
 .vscode/
