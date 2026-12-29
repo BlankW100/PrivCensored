@@ -83,6 +83,10 @@ The label rates the current look, not whether every face was found.
 - No detector finds every face. **Watch each export before sharing it.**
 - A face that is never clearly seen is not covered. Covers start half a second
   early and bridge gaps of up to a second, but only once a face has been found.
+- Two models must agree before something counts as a face. Some bags, shirts and patterns
+  still pass. Click "Covered" under their card to uncover them.
+- When a face turns away or slides out of view, its cover follows the movement in the
+  picture for up to 2.5 seconds.
 - When people cross closely in front of each other, their numbers can swap. This
   matters if one of them is left visible, so check those moments.
 - A person who leaves and comes back, or appears after a cut, counts as someone new.
