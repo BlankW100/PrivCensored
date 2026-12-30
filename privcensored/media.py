@@ -63,7 +63,7 @@ def output_path(source: str | Path, folder: str | Path, suffix: str) -> Path:
 
 def make_zip(files: list[Path], target: Path) -> None:
     """Pack finished exports. They are already compressed, so just store them."""
-    partial = _partial(target)
+    partial = partial_path(target)
     try:
         with zipfile.ZipFile(partial, "w", zipfile.ZIP_STORED) as archive:
             for file in files:
@@ -73,7 +73,7 @@ def make_zip(files: list[Path], target: Path) -> None:
         partial.unlink(missing_ok=True)
 
 
-def _partial(target: Path) -> Path:
+def partial_path(target: Path) -> Path:
     return target.with_name(f"{target.stem}.partial{target.suffix}")
 
 
@@ -113,7 +113,7 @@ def save_image(path: str | Path, pixels: np.ndarray, alpha: np.ndarray | None = 
     if alpha is not None:
         im.putalpha(Image.fromarray(alpha))
     options = {} if kind == ".png" else {"quality": 95, "subsampling": 0}
-    partial = _partial(path)
+    partial = partial_path(path)
     try:
         im.save(partial, **options)
         os.replace(partial, path)
@@ -134,7 +134,7 @@ def save_photo_gif(path: str | Path, pixels: np.ndarray, faces: list[Face], laye
     path = Path(path)
     pixels, faces = shrink(pixels, faces, PHOTO_GIF_SIDE)
     fps = min(GIF_FPS, max(l.speed for l in layers if l.effect == "glitch" and l.moving))
-    partial = _partial(path)
+    partial = partial_path(path)
     try:
         with av.open(str(partial), "w", format="gif") as out:
             sink = _GifSink(out, pixels.shape[1], pixels.shape[0], one_palette=True)
@@ -351,7 +351,7 @@ def export_video(
     source, target = Path(source), Path(target)
     if source.resolve() == target.resolve():
         raise ValueError("The export must not replace the original file.")
-    partial = _partial(target)
+    partial = partial_path(target)
     try:
         counts = _encode(source, partial, layers, faces_at, quality, progress, cancelled)
         os.replace(partial, target)

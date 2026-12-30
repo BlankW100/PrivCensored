@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import math
 import os
+import zlib
+from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import perf_counter
@@ -27,12 +29,14 @@ from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
     export_suffix, is_image, output_path, shrink,
 )
+from .. import recovery
 from ..power import POWER_LEVELS, searches_for, slots, stay_awake, threads_for
 from ..tracking import Analysis, join, make_thumb
 from ..report import note
 from .export_worker import ExportWorker, Job
 from .layer_panel import LayerPanel, copy_look
 from .options import ModelButton, Options
+from .recovery_worker import Saved, Saver, ThumbWorker, stamp_of
 from .photo_workers import PhotoFinder, PhotoLoader, Picture, Task
 from .people_strip import Card, PeopleStrip
 from .player import VIEW_SIDE, Player
@@ -113,6 +117,11 @@ class MainWindow(QMainWindow):
         self.loader.loaded.connect(self._on_photo_loaded)
         self.finder = PhotoFinder(self.loader)
         self.finder.found.connect(self._on_photo_searched)
+        self.saver = Saver(recovery.vault()) if recovery.vault() else None
+        self.thumbs = ThumbWorker()
+        self.thumbs.made.connect(self._on_thumbs_made)
+        self.save_timer = QTimer(self, singleShot=True, interval=1500)
+        self.save_timer.timeout.connect(self._save_session)
         self.media: list[MediaFile] = []  # same order as the list on the left
         self.file: MediaFile | None = None
         self.frame = None  # full size
@@ -464,6 +473,74 @@ class MainWindow(QMainWindow):
             if view is None:
                 self.view, _ = shrink(pixels, [], VIEW_SIDE)
             self.view_scale = self.view.shape[1] / pixels.shape[1]
+
+    # --- recovery after a crash ---
+
+    def _changed(self) -> None:
+        """Something worth keeping changed. Saved a moment later, in the background."""
+        if self.saver and not self.save_timer.isActive():
+            self.save_timer.start()
+
+    def _save_session(self) -> None:
+        files, results = [], {}
+        for file in self.media:
+            name = None
+            if file.analysis:
+                drawn = tuple(p.number for p in file.analysis.people if p.drawn)
+                kinds = tuple(sorted(file.analysis.searched))
+                name = f"video-{zlib.crc32(repr((str(file.path), id(file.analysis), drawn, kinds)).encode()):08x}"
+                results[name] = copy(file.analysis)
+            files.append(Saved(
+                file.path, stamp_of(file.path), [layer.to_dict() for layer in file.layers], file.sensitivity,
+                list(file.faces), file.done, name, name and (file.analysis.visible, file.analysis.adjust),
+            ))
+        self.saver.ask([(files, self.files.currentRow(), results)])
+
+    def bring_back(self) -> bool:
+        """After a crash: open the same files with everything that was found."""
+        state = recovery.vault() and recovery.vault().read("session")
+        if not state or not state[0]:
+            return False
+        saved, row = state
+        wanted = []
+        for old in saved:
+            if not old.path.is_file():
+                continue
+            file = MediaFile(old.path, [Layer.from_dict(d) for d in old.layers], old.sensitivity)
+            if stamp_of(old.path) == old.stamp:  # else it changed and has to be searched again
+                file.faces, file.done = old.faces, old.done
+                people = [(face.person, 0.0, face) for face in file.faces]
+                if old.analysis and (analysis := recovery.vault().read(old.analysis)):
+                    file.analysis = analysis
+                    analysis.visible, analysis.adjust = old.choices
+                    people = [(p.number, analysis.times[p.best], p.faces[p.best]) for p in analysis.people]
+                if people:
+                    wanted.append((file.path, people))
+            self.media.append(file)
+            item = QListWidgetItem(file.summary())
+            item.setToolTip(str(file.path))
+            self.files.addItem(item)
+        if not self.media:
+            return False
+        self.thumbs.ask(wanted)
+        self.files.setCurrentRow(min(max(row, 0), len(self.media) - 1))
+        self._search_next()
+        self._update_state()
+        note(f"brought back {len(self.media)} files")
+        return True
+
+    def _on_thumbs_made(self, path: Path, thumbs: dict) -> None:
+        file = self._file_for(path)
+        if not file:
+            return
+        if file.analysis:
+            for person in file.analysis.people:
+                if person.thumb is None:
+                    person.thumb = thumbs.get(person.number)
+        else:
+            file.thumbs = {**thumbs, **file.thumbs}
+        if file is self.file:
+            self._show_people()
 
     # --- looks ---
 
@@ -922,6 +999,7 @@ class MainWindow(QMainWindow):
             for kind in KIND_NAMES if (file.path, kind) in self.searchers
         }
         self.files.item(self.media.index(file)).setText(file.summary(running))
+        self._changed()
         if file is self.file and self.frame is not None and file.missing:
             self._show_people()
 
@@ -1161,6 +1239,7 @@ class MainWindow(QMainWindow):
                       warn=not active)
 
     def _update_tools(self) -> None:
+        self._changed()  # called after everything the user does
         file, person = self.file, self.preview.selected
         editable = bool(file) and self._can_edit() and self.follower is None
         self.undo_button.setEnabled(editable and bool(file.undo))
@@ -1326,7 +1405,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.hide()  # the rest can take a moment
-        self.loader.end()
+        self.save_timer.stop()
+        for worker in (self.saver, self.thumbs, self.loader):
+            if worker:
+                worker.end()
         self.finder.end()
         self._stop_player()
         self._stop_follow()

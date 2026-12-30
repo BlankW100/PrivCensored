@@ -2,7 +2,7 @@ import os
 import sys
 import traceback
 
-from . import report
+from . import recovery, report
 
 
 def show_errors() -> None:
@@ -33,6 +33,7 @@ def run_app() -> int:
     from .ui.main_window import MainWindow
     from .ui.theme import apply_theme
 
+    again = recovery.take_key()
     report.start_log()
     run_at_full_speed()
     app = QApplication(sys.argv)
@@ -45,7 +46,8 @@ def run_app() -> int:
     alive.start()
     window = MainWindow()
     window.show()
-    window.add_files(sys.argv[1:])
+    if not (again and window.bring_back()):
+        window.add_files(sys.argv[1:])
     code = app.exec()
     report.end_log()
     return code

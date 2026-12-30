@@ -12,15 +12,16 @@ from __future__ import annotations
 import faulthandler
 import os
 import platform
-import subprocess
 import sys
 import threading
 import traceback
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
+from time import monotonic
 
 from . import __version__
+from .recovery import Session
 
 CHILD = "PRIVCENSORED_CHILD"
 FROZEN_SECONDS = 8
@@ -154,14 +155,24 @@ def explain(code: int, log: str) -> str:
 
 def run_and_watch(command: list[str]) -> int:
     """Run the app, and show a report if it does not end normally."""
-    while True:
-        code = subprocess.call(command, env={**os.environ, CHILD: "1"})
-        log = read_log()
-        if code == 0 or log.rstrip().endswith("closed normally") or code & 0xFFFFFFFF == 0x40010004:
-            return code
-        reason = explain(code, log)
-        text = save_report(f"PrivCensored closed unexpectedly. {reason}")
-        from .ui.report_window import show_crash  # Qt is loaded only now
+    session, again = Session(folder() / "recovery"), False
+    env = {**os.environ, CHILD: "1"}
+    try:
+        while True:
+            started = monotonic()
+            code = session.start(command, env, again)
+            log = read_log()
+            if code == 0 or log.rstrip().endswith("closed normally") or code & 0xFFFFFFFF == 0x40010004:
+                return code
+            session.remove_unfinished_exports()
+            reason = explain(code, log)
+            text = save_report(f"PrivCensored closed unexpectedly. {reason}")
+            from .ui.report_window import show_crash  # Qt is loaded only now
 
-        if not show_crash(reason, text):
-            return code
+            # If bringing the work back ended in a crash at once, start empty.
+            keep = not (again and monotonic() - started < 20)
+            if not show_crash(reason, text, keep):
+                return code
+            again = keep
+    finally:
+        session.end()

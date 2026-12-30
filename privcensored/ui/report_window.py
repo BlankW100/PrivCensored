@@ -62,14 +62,16 @@ class ReportWindow(QDialog):
         self.copy.setText("Copied")
 
 
-def show_crash(reason: str, log: str) -> bool:
+def show_crash(reason: str, log: str, work_kept: bool = True) -> bool:
     """After the app is gone. True to start it again."""
     app = QApplication.instance() or QApplication(sys.argv[:1])
     apply_theme(app)
     window = ReportWindow(
         "PrivCensored closed unexpectedly",
-        f"{reason}\n\nYour original files are safe, because the app never changes them. To get this fixed, press "
-        "\"Copy log\" and send the text.", log, "Start again",
+        f"{reason}\n\nYour original files are safe, because the app never changes them. "
+        + ("\"Start again\" brings back your files, what was found and your changes. " if work_kept else
+           "It crashed again while bringing back your work, so it starts empty this time. ")
+        + "To get this fixed, press \"Copy log\" and send the text.", log, "Start again",
     )
     return window.exec() == QDialog.DialogCode.Accepted
 

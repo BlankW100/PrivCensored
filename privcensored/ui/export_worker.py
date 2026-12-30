@@ -7,10 +7,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from .. import recovery
 from ..body import BodyDetector
 from ..detector import Face, FaceDetector
 from ..effects import Layer
-from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path
+from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path, partial_path
 from ..tracking import Analysis, SearchSetup, join, search_video
 from .track_workers import AnalysisWorker
 
@@ -39,6 +40,7 @@ class ExportWorker(QThread):
     def __init__(self, jobs: list[Job], target: Path, mode: str, quality: int):
         super().__init__()
         self.jobs, self.target, self.mode, self.quality = jobs, target, mode, quality
+        self._scratch: list[Path] = []  # removed if the app crashes meanwhile
 
     def run(self) -> None:
         notes: list[str] = []
@@ -47,6 +49,7 @@ class ExportWorker(QThread):
         try:
             if self.mode == "zip":
                 with tempfile.TemporaryDirectory(prefix="privcensored_") as folder:
+                    self._scratch = [Path(folder), partial_path(self.target)]
                     self._run_jobs(Path(folder), saved, notes)
                     if saved:
                         self.progress.emit(99, self.target.name)
@@ -60,6 +63,7 @@ class ExportWorker(QThread):
             notes.append(f"Export stopped: {error}")
         if self.mode != "zip":
             count = len(saved)
+        recovery.exporting([])
         self.finished_all.emit(count, notes, stopped)
 
     def _run_jobs(self, place: Path, saved: list[Path], notes: list[str]) -> None:
@@ -73,6 +77,7 @@ class ExportWorker(QThread):
                 raise Cancelled()
             report(0)
             target = place if self.mode == "file" else output_path(job.source, place, job.suffix)
+            recovery.exporting([*self._scratch, partial_path(target)])
             try:
                 if target.resolve() == job.source.resolve():
                     raise ValueError("choose another name, so the original is not replaced")

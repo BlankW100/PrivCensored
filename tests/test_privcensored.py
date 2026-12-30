@@ -922,7 +922,7 @@ def test_a_crash_is_reported_with_its_place(tmp_path, monkeypatch, ending):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setenv("APPDATA", str(tmp_path))
     shown = []
-    monkeypatch.setattr(report_window, "show_crash", lambda reason, log: shown.append((reason, log)))
+    monkeypatch.setattr(report_window, "show_crash", lambda reason, log, kept: shown.append((reason, log)))
     end = {
         "crash": "def broken_place(): faulthandler._sigsegv()\nbroken_place()",
         "freeze": "report.FROZEN_SECONDS = 1\nreport.still_alive()\n"
@@ -945,3 +945,38 @@ def test_reports_leave_out_the_users_name():
 
     home = str(Path.home())
     assert private(f"{home}/pictures/x.jpg") == "~/pictures/x.jpg"
+
+
+def test_the_recovery_files_tell_nothing_without_the_key(tmp_path):
+    from privcensored.recovery import Session, Vault
+
+    session = Session(tmp_path)
+    vault = Vault(session.folder, session.key)
+    secret = {"path": Path("/home/me/holiday-with-anna.jpg"), "layers": ["mosaic"] * 50}
+    vault.write("session", secret)
+    raw = (session.folder / "session").read_bytes()
+    assert b"anna" not in raw and b"mosaic" not in raw and session.key not in raw
+    assert vault.read("session") == secret
+    assert Vault(session.folder, bytes(32)).read("session") is None, "another key"
+    (session.folder / "session").write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    assert vault.read("session") is None, "changed by someone"
+    (session.folder / "other").write_bytes(raw)
+    assert vault.read("other") is None, "one file passed off as another"
+    folder = session.folder
+    other = Session(tmp_path)  # a second window must not delete the first one's
+    assert folder.exists()
+    session.end()
+    other.end()
+    assert not folder.exists() and not list(tmp_path.iterdir())
+
+
+def test_leftovers_of_a_power_cut_are_removed(tmp_path):
+    from privcensored.recovery import Session
+
+    old = tmp_path / "abc"
+    old.mkdir()
+    (old / "lock").touch()
+    (old / "session").write_bytes(b"x")
+    session = Session(tmp_path)
+    assert not old.exists()
+    session.end()
