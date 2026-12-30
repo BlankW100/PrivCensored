@@ -13,9 +13,23 @@ from ..tracking import Analysis, SearchSetup, follow_box, search_video
 class _Worker(QThread):
     failed = Signal(str)
 
-    def stop(self) -> None:
+    _ending: set[_Worker] = set()  # stopped, but still finishing their last picture
+
+    def stop_soon(self) -> None:
+        """Stop without making the window wait for it."""
         self.requestInterruption()
-        self.wait()
+        # Qt crashes if a thread is thrown away while it runs, so hold on to it.
+        # Those that ended since are let go here, on the window's thread.
+        _Worker._ending = {worker for worker in _Worker._ending if not worker.isFinished()} | {self}
+
+    @classmethod
+    def any_ending(cls) -> bool:
+        return any(worker.isRunning() for worker in _Worker._ending)
+
+    @classmethod
+    def wait_for_all(cls) -> None:
+        for worker in list(cls._ending):
+            worker.wait()
 
     def run(self) -> None:
         try:

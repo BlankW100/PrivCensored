@@ -32,7 +32,7 @@ QPushButton#mainswitch { font-size: 14px; font-weight: 600; border-width: 2px; c
 QPushButton#mainswitch:checked { background: #23776c; border-color: #4cc2b2; color: #ffffff; }
 QPushButton#mainswitch:hover { border-color: #6fd8ca; }
 QPushButton#mainswitch:focus { border-color: #ffffff; }
-QListWidget, QLineEdit { background: #1b1e21; border: 1px solid #4b535a; border-radius: 6px; padding: 4px; }
+QListWidget, QLineEdit, QPlainTextEdit { background: #1b1e21; border: 1px solid #4b535a; border-radius: 6px; padding: 4px; }
 QListWidget:focus, QLineEdit:focus { border-color: #6fd8ca; }
 QListWidget::item { padding: 6px; border-radius: 4px; }
 QListWidget::item:selected { background: #1f5f58; color: #ffffff; }

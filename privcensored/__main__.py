@@ -1,54 +1,60 @@
+import os
 import sys
 import traceback
-from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths
-from PySide6.QtWidgets import QApplication, QMessageBox
-
-from . import __version__
-from .power import run_at_full_speed
-from .ui.main_window import MainWindow
-from .ui.theme import apply_theme
+from . import report
 
 
 def show_errors() -> None:
     """There is no console window, so show problems and keep them in a file."""
-    folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
+    from .ui.report_window import ReportWindow
+
     shown = set()
 
-    def report(kind, error, trace) -> None:
-        text = f"PrivCensored {__version__}\n" + "".join(traceback.format_exception(kind, error, trace))
-        if sys.stderr:
-            print(text, file=sys.stderr)
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            with open(folder / "errors.log", "a", encoding="utf-8") as log:
-                log.write(text + "\n")
-        except OSError:
-            pass
+    def on_error(kind, error, trace) -> None:
         place = (kind, traceback.extract_tb(trace)[-1].lineno if trace else 0)
+        if sys.stderr:
+            traceback.print_exception(kind, error, trace)
         if place in shown:  # once is enough for the same problem
+            report.note(f"ERROR again: {error}")
             return
         shown.add(place)
-        box = QMessageBox(QMessageBox.Icon.Warning, "PrivCensored", f"Something went wrong: {error}")
-        box.setInformativeText("You can go on working. The details below help to fix it.")
-        box.setDetailedText(text)
-        box.exec()
+        text = report.log_error(kind, error, trace)
+        ReportWindow("Something went wrong", f"{error}\n\nYou can go on working.", text).exec()
 
-    sys.excepthook = report
+    sys.excepthook = on_error
 
 
-def main() -> int:
+def run_app() -> int:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from .power import run_at_full_speed
+    from .ui.main_window import MainWindow
+    from .ui.theme import apply_theme
+
+    report.start_log()
     run_at_full_speed()
     app = QApplication(sys.argv)
     app.setApplicationName("PrivCensored")
     app.setOrganizationName("PrivCensored")
     apply_theme(app)
     show_errors()
+    alive = QTimer(interval=1000)
+    alive.timeout.connect(report.still_alive)
+    alive.start()
     window = MainWindow()
     window.show()
     window.add_files(sys.argv[1:])
-    return app.exec()
+    code = app.exec()
+    report.end_log()
+    return code
+
+
+def main() -> int:
+    if os.environ.get(report.CHILD):
+        return run_app()
+    return report.run_and_watch([sys.executable, "-m", "privcensored", *sys.argv[1:]])
 
 
 if __name__ == "__main__":

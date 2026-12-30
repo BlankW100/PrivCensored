@@ -3,6 +3,8 @@ import zipfile
 from fractions import Fraction
 
 import av
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -880,3 +882,66 @@ def test_eyes_and_mouth_together_draw_the_same_as_two_covers(frame, face):
     apart = apply_layers(frame, [face], [Layer(region=r, effect="cover") for r in ("eyes", "mouth")])
     assert np.array_equal(both, apart) and not np.array_equal(both, frame)
     assert len(region_areas(face, Layer(region="both", effect="cover"))) == 2
+
+
+def test_urgent_photos_go_first():
+    """The open photo must not wait for the others in the list."""
+    import threading
+
+    from privcensored.ui.photo_workers import _QueueWorker
+
+    seen, started, go = [], threading.Event(), threading.Event()
+
+    class Worker(_QueueWorker):
+        def work(self, thing):
+            seen.append(thing)
+            started.set()
+            go.wait(5)
+
+    worker = Worker()
+    worker.ask(["a", "b", "c"])
+    assert started.wait(5)
+    worker.ask(["c", "a", "b"])  # the user opened c; a is running, so not twice
+    go.set()
+    for _ in range(500):
+        if not worker.busy:
+            break
+        threading.Event().wait(0.01)
+    worker.end()
+    assert seen == ["a", "c", "b"] and worker.isFinished()
+
+
+@pytest.mark.parametrize("ending", ("crash", "freeze", "normal"))
+def test_a_crash_is_reported_with_its_place(tmp_path, monkeypatch, ending):
+    """The app's own process dies hard. The one around it must tell why."""
+    import sys
+
+    from privcensored import report
+    from privcensored.ui import report_window
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    shown = []
+    monkeypatch.setattr(report_window, "show_crash", lambda reason, log: shown.append((reason, log)))
+    end = {
+        "crash": "def broken_place(): faulthandler._sigsegv()\nbroken_place()",
+        "freeze": "report.FROZEN_SECONDS = 1\nreport.still_alive()\n"
+                  "def stuck_place(): time.sleep(2)\nstuck_place()\nos._exit(1)",
+        "normal": "report.end_log()",
+    }[ending]
+    code = f"import faulthandler, os, time\nfrom privcensored import report\nreport.start_log()\nreport.note('step one')\n{end}"
+    report.run_and_watch([sys.executable, "-c", code])
+    if ending == "normal":
+        assert not shown and not report.reports()
+        return
+    (reason, log), = shown
+    assert "step one" in log and ("broken_place" if ending == "crash" else "stuck_place") in log
+    assert (ending == "freeze") == ("stopped responding" in reason)
+    assert len(report.reports()) == 1
+
+
+def test_reports_leave_out_the_users_name():
+    from privcensored.report import private
+
+    home = str(Path.home())
+    assert private(f"{home}/pictures/x.jpg") == "~/pictures/x.jpg"

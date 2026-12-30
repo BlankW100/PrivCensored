@@ -90,8 +90,11 @@ class ExportWorker(QThread):
             pixels, alpha = load_image(job.source)
             faces = job.faces
             for kind in job.missing:
-                detector = FaceDetector if kind == "face" else BodyDetector
-                faces = faces + detector(job.threshold).detect_photo(pixels)
+                if kind == "face":
+                    detector = FaceDetector(job.threshold)
+                else:
+                    detector = BodyDetector(job.threshold, large=job.setup.large)
+                faces = faces + detector.detect_photo(pixels)
             export_photo(target, pixels, alpha, faces, job.layers)
             return any(face.enabled for face in faces)
         analysis, share = job.analysis, 0.5 if job.missing else 0.0

@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..body import PARTS, BodyDetector
-from ..detector import Face, FaceDetector, Nudge, same_face
+from ..body import PARTS
+from ..detector import Face, Nudge, same_face
 from ..effects import (
     EFFECTS, REGIONS, Layer, apply_layers, face_angle, is_moving, layer_areas, points_reliable, split_layers,
     wants_body, wants_faces,
@@ -25,13 +25,15 @@ from ..effects import (
 from ..engine import forget_gpu_test, remember_gpu_test
 from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
-    export_suffix, is_image, load_image, output_path, shrink,
+    export_suffix, is_image, output_path, shrink,
 )
 from ..power import POWER_LEVELS, searches_for, slots, stay_awake, threads_for
 from ..tracking import Analysis, join, make_thumb
+from ..report import note
 from .export_worker import ExportWorker, Job
 from .layer_panel import LayerPanel, copy_look
 from .options import ModelButton, Options
+from .photo_workers import PhotoFinder, PhotoLoader, Picture, Task
 from .people_strip import Card, PeopleStrip
 from .player import VIEW_SIDE, Player
 from .preview import Cover, Preview
@@ -59,6 +61,7 @@ class MediaFile:
     problems: dict[str, str] = field(default_factory=dict)  # kind -> why the search failed
     thumbs: dict[int, object] = field(default_factory=dict)  # photos: person -> small picture
     undo: list = field(default_factory=list)
+    round: int = 0  # photos: goes up with every new search
 
     @property
     def threshold(self) -> float:
@@ -85,7 +88,9 @@ class MediaFile:
         look = " + ".join(f"{REGIONS[l.region]} {EFFECTS[l.effect].split(' (')[0].lower()}" for l in self.layers)
         text = f"{self.path.name}\n{look or 'No censoring'}"
         if is_image(self.path):
-            return text
+            if any(kind in self.problems for kind in self.missing):
+                return f"{text}\nSearch failed"
+            return f"{text}\n{'Searching...' if self.missing else 'Ready to review'}"
         states = []
         for kind in self.missing:
             if kind in self.problems:
@@ -104,12 +109,16 @@ class MainWindow(QMainWindow):
         self.resize(1280, 820)
         self.setAcceptDrops(True)
         self.settings = QSettings()
-        self.detector = FaceDetector()
+        self.loader = PhotoLoader(VIEW_SIDE)
+        self.loader.loaded.connect(self._on_photo_loaded)
+        self.finder = PhotoFinder(self.loader)
+        self.finder.found.connect(self._on_photo_searched)
         self.media: list[MediaFile] = []  # same order as the list on the left
         self.file: MediaFile | None = None
         self.frame = None  # full size
         self.view = None  # shrunk for the screen
         self.view_scale = 1.0
+        self.frame_task: Task | None = None  # the video frame being searched
         self.faces: list[Face] = []
         self.time = 0.0
         self.reader: VideoReader | None = None
@@ -397,7 +406,7 @@ class MainWindow(QMainWindow):
             timer.stop()
         if self.reader:
             self.reader.close()
-        self.reader = self.file = None
+        self.reader = self.file = self.frame_task = None
         self.preview.select(-1)
         self.preview.fit()
         self.people.show_everything()
@@ -408,12 +417,14 @@ class MainWindow(QMainWindow):
         if 0 <= row < len(self.media):
             file = self.file = self.media[row]
             self._quietly(self.sensitivity, file.sensitivity)
+            note(f"opened {'photo' if is_image(file.path) else 'video'} {row + 1} of {len(self.media)}, needs {file.missing}")
             self._quietly(self.timeline, 0)
             try:
                 if is_image(file.path):
-                    pixels, _ = load_image(file.path)
-                    self._set_frame(pixels, [])
-                    self._search_photo()
+                    self.preview.message = f"Opening {file.path.name}..."
+                    self._show_photo(self.loader.get(file.path))
+                    near = [f.path for f in self.media[row + 1 : row + 2] + self.media[max(0, row - 1) : row]]
+                    self.loader.ask([p for p in [file.path, *near] if is_image(p) and not self.loader.get(p)])
                 else:
                     self.reader = VideoReader(file.path)
                     self._show_video_frame()
@@ -425,6 +436,21 @@ class MainWindow(QMainWindow):
         self._render()
         self._show_people()
         self._update_state()
+        self._search_photos()
+
+    def _show_photo(self, picture: Picture | None) -> None:
+        if picture:
+            self._set_frame(picture.pixels, self.file.faces, picture.view)
+
+    def _on_photo_loaded(self, path: Path, picture: Picture | None, problem: str) -> None:
+        if not self.file or self.file.path != path or self.frame is not None:
+            return  # loaded ahead, or the user went on to another file
+        self._show_photo(picture)
+        if not picture:
+            self.preview.message = f"{path.name} could not be opened.\n{problem}"
+        self._render()
+        self._show_people()
+        self._update_state()
 
     @staticmethod
     def _quietly(slider: QSlider, value: int) -> None:
@@ -432,10 +458,11 @@ class MainWindow(QMainWindow):
         slider.setValue(value)
         slider.blockSignals(False)
 
-    def _set_frame(self, pixels, faces: list[Face]) -> None:
-        self.frame, self.faces, self.view = pixels, faces, None
+    def _set_frame(self, pixels, faces: list[Face], view=None) -> None:
+        self.frame, self.faces, self.view = pixels, faces, view
         if pixels is not None:
-            self.view, _ = shrink(pixels, [], VIEW_SIDE)
+            if view is None:
+                self.view, _ = shrink(pixels, [], VIEW_SIDE)
             self.view_scale = self.view.shape[1] / pixels.shape[1]
 
     # --- looks ---
@@ -445,8 +472,6 @@ class MainWindow(QMainWindow):
             return
         if not self.worker:  # an export may still be waiting for them
             self._stop_searches(self.file.path, keep=self.file.missing)
-        if self.file.missing and not self.reader and self.frame is not None:
-            self._search_photo()
         self._show_status(self.file)
         self._search_next()
         self._show_people()
@@ -468,19 +493,39 @@ class MainWindow(QMainWindow):
 
     # --- faces ---
 
-    def _search_photo(self) -> None:
-        """Find what is still missing for the open photo's look."""
-        file = self.file
-        for kind in file.missing:
-            if kind == "face":
-                detector = FaceDetector(file.threshold)
-            else:
-                detector = BodyDetector(file.threshold, large=self.options.large)
-            found = self._numbered(detector.detect_photo(self.frame), file.faces)
-            file.faces, file.done = file.faces + found, file.done | {kind}
-            file.undo.clear()
-            file.thumbs.update({face.person: make_thumb(self.frame, face) for face in found})
-        self.faces = file.faces
+    def _search_photos(self) -> None:
+        """Say what the background should search now, the open file first."""
+        large = self.options.large
+        tasks = [
+            Task(file.path, kind, file.threshold, large, file.round)
+            for file in sorted(self.media, key=lambda f: f is not self.file) if is_image(file.path)
+            for kind in file.missing if kind not in file.problems
+        ]
+        if self.frame_task:
+            tasks.insert(0, self.frame_task)
+        self.finder.ask(tasks)
+
+    def _on_photo_searched(self, task: Task, found: list[Face], thumbs: list, problem: str) -> None:
+        if task.frame is not None:
+            self._on_frame_searched(task, found)
+            return
+        file = self._file_for(task.path)
+        if not file or task.round != file.round or task.kind not in file.missing:
+            return  # removed, turned off or searched again meanwhile
+        if problem:
+            file.problems[task.kind] = problem
+        else:
+            # Keep what the user changed by hand, also while this was running.
+            known = [f for f in file.faces if (f.kind == "face") == (task.kind == "face")]
+            pairs = [(f, t) for f, t in zip(found, thumbs) if not any(same_face(f, old) for old in known)]
+            new = self._numbered([f for f, _ in pairs], file.faces)
+            file.thumbs.update({face.person: thumb for face, (_, thumb) in zip(new, pairs)})
+            file.faces, file.done = file.faces + new, file.done | {task.kind}
+            file.undo = [state + new for state in file.undo]
+        self._show_status(file)
+        if file is self.file and self.frame is not None:
+            self._faces_changed()
+            self._update_state()
 
     @staticmethod
     def _numbered(new: list[Face], taken: list[Face]) -> list[Face]:
@@ -488,12 +533,22 @@ class MainWindow(QMainWindow):
         return [replace(face, person=start + i) for i, face in enumerate(new)]
 
     def _find_in_frame(self, pixels) -> list[Face]:
-        """Faces in the video frame on screen."""
+        """Faces known for the video frame on screen. If the video was not
+        searched yet, the background looks at this frame and shows them soon."""
         known = self.file.analysis.faces_at(self.time) if self.file.analysis else []
-        if "face" not in self.file.missing:
-            return known
-        self.detector.threshold = self.file.threshold
-        return known + self._numbered(self.detector.detect_video(pixels), known)
+        if "face" in self.file.missing:
+            self.frame_task = Task(self.file.path, "face", self.file.threshold, False, 0, pixels, self.time)
+            self._search_photos()
+        return known
+
+    def _on_frame_searched(self, task: Task, found: list[Face]) -> None:
+        if task is not self.frame_task:
+            return  # the user is somewhere else by now
+        self.frame_task = None
+        if self.file and self.reader and not self.player and "face" in self.file.missing:
+            self.faces = self.faces + self._numbered(found, self.faces)
+            self._render()
+            self._update_info()
 
     def _sensitivity_changed(self, value: int) -> None:
         if self.file:
@@ -517,11 +572,12 @@ class MainWindow(QMainWindow):
         else:
             # Keep everything the user changed by hand.
             kept = [f for f in self.faces if f.manual or not f.enabled or f.adjust]
-            file.faces, file.done, file.thumbs = [], frozenset(), {}
-            self._search_photo()
-            new = [f for f in file.faces if not any(same_face(f, old) for old in kept)]
-            file.faces = self.faces = kept + self._numbered(new, kept)
-            file.thumbs = {f.person: make_thumb(self.frame, f) for f in file.faces}
+            file.faces, file.done, file.problems = kept, frozenset(), {}
+            file.thumbs = {f.person: file.thumbs[f.person] for f in kept if f.person in file.thumbs}
+            file.undo.clear()
+            file.round += 1
+            self._show_status(file)
+            self._search_photos()
         self.preview.select(-1)
         self._faces_changed()
         self._update_state(info=False)
@@ -692,7 +748,10 @@ class MainWindow(QMainWindow):
                      kind=f.kind)
                 for n, f in enumerate(file.faces, 1) if self._wanted(f.kind)
             ]
-            self.people.show_cards(cards, self.preview.selected)
+            if cards or not file.missing:
+                self.people.show_cards(cards, self.preview.selected, self._search_note(file))
+            else:
+                self.people.show_text(self._search_note(file))
         elif file.analysis:
             analysis = file.analysis
             cards = []
@@ -716,6 +775,8 @@ class MainWindow(QMainWindow):
             searcher = self.searchers.get((file.path, kind))
             if kind in file.problems:
                 notes.append(f"The search for {what} stopped: {file.problems[kind]}")
+            elif is_image(file.path):
+                notes.append(f"Searching for {what}...")
             elif searcher:
                 notes.append(f"Searching for {what}... {int(searcher.part * 100)}%")
             else:
@@ -797,7 +858,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "PrivCensored", text)
 
     def _search_next(self) -> None:
-        """Start as many searches as allowed, the open video first."""
+        """Start as many searches as allowed, the open file first."""
+        self._search_photos()
         if self.worker:
             return
         waiting = [
@@ -805,7 +867,7 @@ class MainWindow(QMainWindow):
             if (file.path, kind) not in self.searchers
         ]
         waiting.sort(key=lambda item: item[0] is not self.file)
-        if not self.searchers and not self.player:
+        if self._nothing_runs():
             # Searches spread their pictures over the threads themselves.
             # Everything else is fastest when OpenCV does that.
             cv2.setNumThreads(1 if waiting else -1)
@@ -816,8 +878,16 @@ class MainWindow(QMainWindow):
             searcher.ready.connect(self._on_search_done)
             searcher.failed.connect(self._on_search_failed)
             self._show_status(file)
+            note(f"video search started: {kind}, {searcher.setup}, {slots.limit} threads")
             searcher.start()
         self._stay_awake()
+
+    def _nothing_runs(self) -> bool:
+        """OpenCV's number of threads must not change while something uses it."""
+        return not (
+            self.searchers or self.player or self.worker or self.follower or self.finder.busy or self.loader.busy
+            or AnalysisWorker.any_ending()
+        )
 
     def _stay_awake(self) -> None:
         stay_awake(bool(self.searchers or self.worker))
@@ -826,7 +896,7 @@ class MainWindow(QMainWindow):
         for kind in KIND_NAMES.keys() - set(keep):
             searcher = self.searchers.pop((path, kind), None)
             if searcher:
-                searcher.stop()
+                searcher.stop_soon()
 
     def _finished_search(self) -> AnalysisWorker | None:
         """The search that sent this signal, unless it was stopped meanwhile."""
@@ -841,7 +911,7 @@ class MainWindow(QMainWindow):
     def _stop_follow(self) -> None:
         follower, self.follower = self.follower, None
         if follower:
-            follower.stop()
+            follower.stop_soon()
 
     def _file_for(self, path: Path) -> MediaFile | None:
         return next((file for file in self.media if file.path == path), None)
@@ -852,7 +922,7 @@ class MainWindow(QMainWindow):
             for kind in KIND_NAMES if (file.path, kind) in self.searchers
         }
         self.files.item(self.media.index(file)).setText(file.summary(running))
-        if file is self.file and self.reader and file.missing:
+        if file is self.file and self.frame is not None and file.missing:
             self._show_people()
 
     def _on_search_progress(self, _percent: int) -> None:
@@ -878,6 +948,7 @@ class MainWindow(QMainWindow):
         if not searcher:
             return
         self._keep_analysis(searcher.path, searcher.kind, found)
+        note(f"video search finished: {searcher.kind}")
         self._search_next()
         if not self.searchers and not self.isActiveWindow():
             QApplication.alert(self)  # flash the taskbar button
@@ -1069,6 +1140,9 @@ class MainWindow(QMainWindow):
         if self.frame is None:
             self._say("Everything stays on this PC. Your originals are never changed.")
             return
+        if not self.reader and self.file.missing and not self.preview.drawing and self.preview.selected < 0:
+            self._say("Searching this photo in the background. You can already open other files.")
+            return
         active = sum(face.enabled and self._wanted(face.kind) for face in self.faces)
         where = " in this frame" if self.reader else ""
         if self.preview.drawing:
@@ -1203,6 +1277,7 @@ class MainWindow(QMainWindow):
         self.worker.finished_all.connect(self._on_finished)
         self.progress.setValue(0)
         self._update_state()
+        note(f"export started: {len(jobs)} files, {mode}")
         self.worker.start()
         self._stay_awake()
 
@@ -1213,6 +1288,7 @@ class MainWindow(QMainWindow):
     def _on_finished(self, count: int, notes: list, cancelled: bool) -> None:
         self.worker.wait()
         self.worker = None
+        note(f"export ended: {count} saved, {len(notes)} notes")
         self._search_next()
         self._update_state()
         box = QMessageBox(self)
@@ -1249,6 +1325,9 @@ class MainWindow(QMainWindow):
         self.preview.setFocus()
 
     def closeEvent(self, event) -> None:
+        self.hide()  # the rest can take a moment
+        self.loader.end()
+        self.finder.end()
         self._stop_player()
         self._stop_follow()
         if self.options.engine_worker:
@@ -1263,6 +1342,7 @@ class MainWindow(QMainWindow):
             searcher.requestInterruption()
         for path, _ in list(self.searchers):
             self._stop_searches(path)
+        AnalysisWorker.wait_for_all()
         if self.reader:
             self.reader.close()
         event.accept()

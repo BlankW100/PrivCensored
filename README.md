@@ -163,6 +163,12 @@ The label rates the current look, not whether every face was found.
 - **Medium**: hidden from people, but software may still recognise it (chunky mosaic, heavy blur).
 - **Weak**: the person may be recognisable (eye or mouth bars, see-through covers, fine mosaic).
 
+## If something goes wrong
+
+If the app crashes, a window says why and shows the log, with buttons to copy it or start again.
+It also notes where the app was stuck when it stopped responding. Earlier logs are under
+**Options > Error log**. Logs hold steps and technical details, no pictures, and stay on your PC.
+
 ## Known limits
 
 - No detector finds every face. **Watch each export before sharing it.**

@@ -4,12 +4,13 @@ from __future__ import annotations
 from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout, QLabel, QMenu, QProgressBar, QPushButton,
+    QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton,
     QRadioButton, QVBoxLayout, QWidget,
 )
 
 from ..body import has_big_model
 from ..tracking import DETECTORS, SearchSetup
+from .report_window import PastReports
 from .track_workers import EngineWorker
 
 # Name -> (in the menu, on the options page, speed, accuracy).
@@ -77,7 +78,14 @@ class Options(QDialog):
         done = QPushButton("Done", objectName="primary")
         done.setDefault(True)
         done.clicked.connect(self.accept)
-        box.addWidget(done, 0, Qt.AlignmentFlag.AlignRight)
+        errors = QPushButton("Error log...")
+        errors.setToolTip("See what went wrong in the past, and copy it for a bug report")
+        errors.clicked.connect(lambda: PastReports(self).exec())
+        row = QHBoxLayout()
+        row.addWidget(errors)
+        row.addStretch(1)
+        row.addWidget(done)
+        box.addLayout(row)
         self._refresh()
 
     # --- what the searches use ---
