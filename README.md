@@ -166,8 +166,28 @@ The label rates the current look, not whether every face was found.
 ## If something goes wrong
 
 If the app crashes, a window says why and shows the log, with buttons to copy it or start again.
-It also notes where the app was stuck when it stopped responding. Earlier logs are under
-**Options > Error log**. Logs hold steps and technical details, no pictures, and stay on your PC.
+**Start again** brings back your files, what was found and your changes, so nothing has to be
+searched twice. An unfinished export is removed and has to be started again. After a power cut
+or a restart of the PC nothing can be brought back.
+
+Earlier logs are under **Options > Error log**. Logs hold steps and technical details, no pictures.
+
+## What stays on your PC
+
+| | Where | When it goes away |
+|---|---|---|
+| Your originals | Where they were, never changed | Yours to keep or delete |
+| Exports | Where you save them | Yours |
+| Settings: models, power, last export folder | Windows registry, or `~/.config` | Stay |
+| Log of the last session, up to 10 error reports | `%APPDATA%\PrivCensored`, or `~/.local/share` | Replaced by newer ones |
+| Work for recovery after a crash | The same folder, encrypted | When the app closes |
+
+The recovery files hold file names, positions and settings, no pictures. They are encrypted with
+AES-256, and the key exists only in memory while the app runs, so no other program can read them.
+
+Exports carry no location, names, dates, hidden thumbnails, subtitles or extra tracks, and no
+colours hidden under transparent areas. The file name stays part of the new name, and the sound of a
+video is copied as it is, voices included.
 
 ## Known limits
 
