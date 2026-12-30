@@ -25,7 +25,7 @@ class Saved:
     faces: list
     done: frozenset
     analysis: str | None = None  # name of the vault file with the search results
-    choices: tuple | None = None  # visible, adjust
+    choices: tuple | None = None  # visible, forced, adjust
 
 
 def stamp_of(path: Path) -> tuple[int, int]:

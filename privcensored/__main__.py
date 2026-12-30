@@ -26,6 +26,18 @@ def show_errors() -> None:
 
 
 def run_app() -> int:
+    again = recovery.take_key()
+    report.start_log()
+    try:
+        return _open_window(again)
+    except Exception:
+        # Without a console window nobody would see this.
+        report.log_error(*sys.exc_info())
+        traceback.print_exc()
+        return report.START_FAILED
+
+
+def _open_window(again: bool) -> int:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
@@ -33,8 +45,6 @@ def run_app() -> int:
     from .ui.main_window import MainWindow
     from .ui.theme import apply_theme
 
-    again = recovery.take_key()
-    report.start_log()
     no_crash_dumps()
     run_at_full_speed()
     app = QApplication(sys.argv)

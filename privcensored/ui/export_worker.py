@@ -9,8 +9,8 @@ from PySide6.QtCore import QThread, Signal
 
 from .. import recovery
 from ..body import BodyDetector
-from ..detector import Face, FaceDetector
-from ..effects import Layer
+from ..detector import Face, FaceDetector, same_face
+from ..effects import Layer, is_covered
 from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path, partial_path
 from ..tracking import Analysis, SearchSetup, join, search_video
 from .track_workers import AnalysisWorker
@@ -83,7 +83,7 @@ class ExportWorker(QThread):
                     raise ValueError("choose another name, so the original is not replaced")
                 found = self._export(job, target, report)
                 if not found:
-                    notes.append(f"{name}: no face was censored, please check it")
+                    notes.append(f"{name}: nothing was covered in it, please check it")
                 saved.append(target)
             except Cancelled:
                 raise
@@ -99,9 +99,13 @@ class ExportWorker(QThread):
                     detector = FaceDetector(job.threshold)
                 else:
                     detector = BodyDetector(job.threshold, large=job.setup.large)
-                faces = faces + detector.detect_photo(pixels)
+                # The user's own choices win over a new search, like in the window.
+                known = [f for f in faces if (f.kind == "face") == (kind == "face")]
+                faces = faces + [
+                    f for f in detector.detect_photo(pixels) if not any(same_face(f, old) for old in known)
+                ]
             export_photo(target, pixels, alpha, faces, job.layers)
-            return any(face.enabled for face in faces)
+            return any(is_covered(face, job.layers) for face in faces)
         analysis, share = job.analysis, 0.5 if job.missing else 0.0
         for number, kind in enumerate(job.missing):
             step = share / len(job.missing)

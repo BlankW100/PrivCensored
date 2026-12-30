@@ -100,6 +100,7 @@ class Analysis:
     people: list[Person]
     cuts: list[int] = field(default_factory=list)
     visible: frozenset[int] = frozenset()  # numbers of people left uncovered
+    forced: frozenset[int] = frozenset()  # covered by hand, see Face.forced
     # Hand-made changes: person -> region -> frame index -> Nudge. Between two
     # changed frames the cover glides from one to the other.
     adjust: dict[int, dict[str, dict[int, Nudge]]] = field(default_factory=dict)
@@ -117,7 +118,8 @@ class Analysis:
         i = self.index_at(time)
         visible = self.visible
         return [
-            replace(p.faces[i], person=p.number, enabled=p.number not in visible, adjust=self._nudges(p.number, i))
+            replace(p.faces[i], person=p.number, enabled=p.number not in visible, forced=p.number in self.forced,
+                    adjust=self._nudges(p.number, i))
             for p in self.people if i in p.faces
         ]
 
@@ -141,10 +143,10 @@ class Analysis:
 
     def state(self):
         """What the user can change, for undo."""
-        return self.visible, self.adjust, [p for p in self.people if p.drawn]
+        return self.visible, self.forced, self.adjust, [p for p in self.people if p.drawn]
 
     def restore(self, state) -> None:
-        self.visible, self.adjust, drawn = state
+        self.visible, self.forced, self.adjust, drawn = state
         self.people = [p for p in self.people if not p.drawn] + drawn
 
     def scene(self, index: int) -> tuple[int, int]:
@@ -161,7 +163,7 @@ class Analysis:
 
     def remove(self, number: int) -> None:
         self.people = [p for p in self.people if p.number != number]
-        self.visible = self.visible - {number}
+        self.visible, self.forced = self.visible - {number}, self.forced - {number}
         self.clear_nudges(number)
 
     def adopt(self, old: "Analysis") -> None:
@@ -169,12 +171,14 @@ class Analysis:
         for person in old.people:
             if person.drawn:
                 match = self.add_drawn(person.faces, person.thumb)
-            elif person.number in old.visible or person.number in old.adjust:
+            elif person.number in old.visible | old.forced or person.number in old.adjust:
                 match = self._same_person(person)
             else:
                 continue
             if match and person.number in old.visible:
                 self.visible = self.visible | {match.number}
+            if match and person.number in old.forced:
+                self.forced = self.forced | {match.number}
             if match and person.number in old.adjust:
                 self.adjust = {**self.adjust, match.number: old.adjust[person.number]}
 

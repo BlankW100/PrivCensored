@@ -1,5 +1,6 @@
 """Tests use drawn shapes and made-up boxes, so no real people are in the repo."""
 import zipfile
+from dataclasses import replace
 from fractions import Fraction
 
 import av
@@ -13,11 +14,12 @@ from privcensored.body import BodyDetector
 from privcensored.detector import Face, FaceDetector, HoldFilter, Nudge, drop_unconfirmed, mark_unsure, merge
 from privcensored.effects import (
     EFFECTS, FACE_REGIONS, MEDIUM, NONE, STRONG, WEAK, Layer, apply_layers, emoji_names, privacy_level,
-    _text_mask, layer_areas, region_areas, text_runs,
+    _text_mask, is_covered, layer_areas, region_areas, text_runs,
 )
 from privcensored.tracking import Analysis, Tracker, analyse, follow_box, join
 from privcensored.media import (
-    VideoReader, export_photo, export_suffix, export_video, load_image, make_zip, output_path, save_image,
+    VideoReader, export_photo, export_suffix, export_video, free_path, load_image, make_zip, output_path, save_image,
+    shrink,
 )
 
 
@@ -62,7 +64,7 @@ def make_video(path, frames=12, size=(320, 240), audio="aac", rate=25):
         v.codec_context.width, v.codec_context.height, v.codec_context.pix_fmt = *size, "yuv420p"
         a = out.add_stream(audio, rate=48000) if audio else None
         for i in range(frames):
-            picture = np.full((size[1], size[0], 3), 60 + i * 5, np.uint8)
+            picture = np.full((size[1], size[0], 3), (60 + i * 5) % 256, np.uint8)
             out.mux(v.encode(av.VideoFrame.from_ndarray(picture, format="bgr24")))
         if a:
             tone = np.sin(np.arange(48000 * frames // rate) * 0.05).astype(np.float32)[None]
@@ -527,6 +529,7 @@ def test_undo_state_is_not_touched_by_later_changes():
 def part(kind, x=100):
     face = Face.from_box(x, 60, 40, 40)
     face.kind, face.score = kind, 0.7
+    face.manual = False
     return face
 
 
@@ -994,3 +997,193 @@ def test_nothing_hides_in_transparent_areas(tmp_path):
         result = np.asarray(Image.open(tmp_path / name).convert("RGBA"))
         assert np.ptp(result[:18, :, :3]) <= 2, name
     assert (np.asarray(Image.open(tmp_path / "b.png"))[..., 3] == pixels[..., 3]).all()
+
+
+# --- Found by the black-box test of 0.13 --------------------------------------
+
+
+@pytest.fixture
+def window(monkeypatch, tmp_path):
+    """The real window, with a finder that finds nothing by itself."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    from PySide6.QtWidgets import QApplication
+
+    from privcensored.ui import main_window
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(main_window.PhotoFinder, "ask", lambda self, tasks: None)
+    window = main_window.MainWindow()
+    window.app = app
+    yield window
+    window.close()
+
+
+def open_photo(window, folder, name, faces, layers):
+    path = folder / name
+    Image.new("RGB", (320, 240), (90, 120, 150)).save(path)
+    window.add_files([path])
+    window.files.setCurrentRow(len(window.media) - 1)
+    window.loader.wait(10)
+    picture = window.loader.load(path)
+    window._on_photo_loaded(path, picture, "")
+    window.file.layers[:] = layers
+    window.file.faces, window.file.done = faces, frozenset({"face", "body"})
+    window._faces_changed()
+    return window.file
+
+
+def cards(window):
+    return {number: switch.text() for number, switch in window.people.switches.items()}
+
+
+def test_cards_tell_what_the_export_really_covers(window, tmp_path, face):
+    parts = [replace(part(kind, x), person=n) for n, (kind, x) in
+             enumerate((("breasts", 20), ("genitals", 120), ("male_chest", 220)), 1)]
+    file = open_photo(window, tmp_path, "a.png", parts, [Layer(region="body", effect="cover")])
+    assert cards(window) == {1: "Covered", 2: "Covered", 3: "Visible"}
+    assert "2 covered, 1 visible" in window.info.text()
+    file.layers[0].region = "genitals"
+    window._look_changed()
+    assert cards(window) == {1: "Visible", 2: "Covered", 3: "Visible"}
+    window._toggle_person(3)  # cover it anyway, and take that back
+    assert cards(window)[3] == "Covered"
+    export_photo(tmp_path / "out.png", window.frame, None, file.faces, file.layers)
+    pixels = np.asarray(Image.open(tmp_path / "out.png"))
+    assert pixels[80, 240].max() == 0 and pixels[80, 140].max() == 0 and pixels[80, 40].max() > 0
+    window._undo()
+    assert cards(window)[3] == "Visible"
+    window._cover_everyone(True, [1, 2, 3])
+    assert set(cards(window).values()) == {"Covered"}
+    window._cover_everyone(False, [1, 3])
+    assert cards(window) == {1: "Visible", 2: "Covered", 3: "Visible"}
+    file.layers[0].opacity = 0
+    window._look_changed()
+    assert set(cards(window).values()) == {"Visible"}
+
+
+def test_forced_covers_in_videos_survive_undo_and_a_new_search():
+    chest = lambda i: [replace(walking(i), kind="male_chest", manual=False)]
+    analysis = track(chest)
+    look = [Layer(region="body", effect="cover")]
+    assert not is_covered(analysis.faces_at(0.4)[0], look)
+    state = analysis.state()
+    analysis.forced = frozenset({1})
+    assert is_covered(analysis.faces_at(0.4)[0], look)
+    again = track(chest)
+    again.adopt(analysis)
+    assert again.forced == {1}
+    analysis.restore(state)
+    assert not is_covered(analysis.faces_at(0.4)[0], look)
+
+
+def test_what_is_not_covered_is_not_counted(tmp_path, face):
+    make_video(tmp_path / "a.mp4", frames=4, audio=None)
+    for layers, covered in (([Layer(effect="cover")], 4), ([Layer(effect="cover", opacity=0)], 0),
+                            ([Layer(region="body", effect="cover")], 0), ([], 0)):
+        assert export_video(tmp_path / "a.mp4", tmp_path / "b.mp4", layers, always(face)) == (4, covered)
+
+
+def test_changing_the_sensitivity_and_leaving_searches_again(window, tmp_path, face):
+    first = open_photo(window, tmp_path, "a.png", [replace(face, manual=False, person=1)], [Layer(effect="cover")])
+    open_photo(window, tmp_path, "b.png", [], [Layer(effect="cover")])
+    window.files.setCurrentRow(0)
+    window.sensitivity.setValue(70)
+    window.files.setCurrentRow(1)
+    assert first.sensitivity == 70 and first.missing == ("face",) and not first.faces
+
+
+def test_space_and_arrows_work_on_what_has_the_focus(window, tmp_path, face, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    file = open_photo(window, tmp_path, "a.png", [replace(face, manual=False, person=1)], [Layer(effect="cover")])
+    window.show()
+    monkeypatch.setattr(QApplication, "focusWidget", lambda: window.people.uncover)
+    window._space()
+    assert not file.faces[0].enabled
+    monkeypatch.setattr(QApplication, "focusWidget", lambda: window.sensitivity)
+    before = window.sensitivity.value()
+    window._arrow(1)
+    assert window.sensitivity.value() == before + 1
+    monkeypatch.undo()
+
+
+def test_a_missing_own_image_never_shows_the_face(window, tmp_path, face):
+    Image.new("RGB", (30, 30), "white").save(tmp_path / "own.png")
+    look = Layer(effect="image", image_path=str(tmp_path / "own.png"))
+    (tmp_path / "own.png").unlink()
+    open_photo(window, tmp_path, "a.png", [replace(face, manual=False, person=1)], [look])
+    assert "moved or deleted" in window.info.text()
+    middle = window.preview.image.pixelColor(150, 110)
+    assert middle.lightness() < 20
+
+
+def test_grey_photos_with_16_bits_are_not_white(tmp_path):
+    grey = np.tile(np.linspace(0, 65535, 100).astype(np.uint16), (50, 1))
+    Image.fromarray(grey).save(tmp_path / "a.png")
+    pixels, _ = load_image(tmp_path / "a.png")
+    assert abs(int(pixels[10, 50, 0]) - 128) < 3 and pixels[10, 0, 0] == 0
+
+
+def test_a_very_thin_picture_can_be_searched():
+    thin = np.full((4, 9000, 3), 120, np.uint8)
+    assert shrink(thin, [], 1600)[0].shape[0] == 1
+    assert FaceDetector(0.6).detect_photo(thin) == []
+
+
+def seconds(path, kind="video"):
+    with av.open(str(path)) as file:
+        stream = file.streams.get({kind: 0})[0]
+        return float(stream.duration * stream.time_base)
+
+
+def test_a_still_ending_keeps_its_length(tmp_path, face):
+    source = tmp_path / "a.mkv"
+    with av.open(str(source), "w") as out:
+        v = out.add_stream("libx264", rate=25)
+        v.codec_context.width, v.codec_context.height, v.codec_context.pix_fmt = 64, 64, "yuv420p"
+        v.codec_context.time_base = Fraction(1, 25)
+        for pts in (*range(20), 100):  # one picture stays on screen for three seconds
+            picture = av.VideoFrame.from_ndarray(np.full((64, 64, 3), pts * 2, np.uint8), format="bgr24")
+            picture.pts, picture.time_base = pts, Fraction(1, 25)
+            out.mux(v.encode(picture))
+        out.mux(v.encode(None))
+    export_video(source, tmp_path / "b.mp4", [], lambda _time: [])
+    assert abs(seconds(tmp_path / "b.mp4") - 101 / 25) < 0.05
+    make_video(tmp_path / "c.mp4", frames=30)
+    export_video(tmp_path / "c.mp4", tmp_path / "d.mp4", [], lambda _time: [])
+    assert abs(seconds(tmp_path / "d.mp4") - 30 / 25) < 0.01
+
+
+@pytest.mark.parametrize("sound", ("libmp3lame", "ac3"))
+def test_avi_sound_with_rounded_times(tmp_path, sound):
+    make_video(tmp_path / "a.avi", frames=50, audio=sound)
+    export_video(tmp_path / "a.avi", tmp_path / "b.mp4", [], lambda _time: [])
+    assert abs(seconds(tmp_path / "b.mp4", "audio") - 2) < 0.1
+
+
+def test_a_recording_without_a_length_is_measured(tmp_path):
+    with open(tmp_path / "a.webm", "wb") as plain:
+        stream = type("Pipe", (), {"write": lambda self, data: plain.write(data)})()
+        with av.open(stream, "w", format="webm") as out:
+            v = out.add_stream("libvpx", rate=25)
+            v.codec_context.width, v.codec_context.height, v.codec_context.pix_fmt = 64, 64, "yuv420p"
+            for i in range(50):
+                out.mux(v.encode(av.VideoFrame.from_ndarray(np.full((64, 64, 3), i, np.uint8), format="bgr24")))
+            out.mux(v.encode(None))
+    reader = VideoReader(tmp_path / "a.webm")
+    times = []
+    for time, _picture in reader.play_from(0):
+        times.append(time)
+        assert abs(reader.duration - 2) < 0.1  # asking must not disturb the reading
+    reader.close()
+    assert len(times) == 50
+
+
+def test_long_and_odd_names(tmp_path):
+    for name in ("n" * 240, "\u9854" * 80):
+        target = output_path(tmp_path / f"{name}.jpg", tmp_path, ".png")
+        save_image(target, np.zeros((4, 4, 3), np.uint8))
+        assert target.exists() and output_path(tmp_path / f"{name}.jpg", tmp_path, ".png") != target
+    (tmp_path / "my.clip.png").touch()
+    assert free_path(tmp_path, "my.clip", ".png").name == "my.clip_2.png"

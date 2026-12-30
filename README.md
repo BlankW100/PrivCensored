@@ -205,6 +205,9 @@ video is copied as it is, voices included.
   rely on it alone. It says nothing about the age or consent of the people in a picture.
 - A bare chest counts as male, and is left alone, only when a clearly male face is near it.
   Otherwise it is covered, and can be uncovered by hand.
+- What your settings leave out stays visible, for example breasts if you cover "Genitals". Its card
+  says "Visible". Click that to cover it anyway.
+- Very large photos need a lot of memory, about 3 GB for 48 megapixels.
 - "Nipples only" is an estimate from the breast's position. Check it closely.
 - Upside-down faces are found in photos but mostly missed in videos.
 - Faces in profile, looking down or partly hidden are often missed.

@@ -157,7 +157,17 @@ def layer_covers(layer: Layer, face: Face) -> bool:
     """Does this layer apply to this face or body part?"""
     if face.kind == "face":
         return layer.region in FACE_REGIONS
-    return layer.region == face.kind or (layer.region == "body" and face.kind != "male_chest")
+    if layer.region not in BODY_REGIONS:
+        return False
+    # What the user drew or covered by hand counts, whatever kind the look is for.
+    return face.manual or face.forced or layer.region == face.kind or (
+        layer.region == "body" and face.kind != "male_chest"
+    )
+
+
+def is_covered(face: Face, layers: list[Layer]) -> bool:
+    """Is this really hidden by this look? Used for all counts and warnings."""
+    return face.enabled and any(layer.opacity > 0 and layer_covers(layer, face) for layer in layers)
 
 
 def wants_faces(layers: list[Layer]) -> bool:
@@ -631,6 +641,8 @@ def _picture_covers(layer: Layer) -> bool:
 def layer_privacy(layer: Layer) -> int:
     if layer.region in BODY_REGIONS:
         return NONE  # the label is about recognising the person
+    if layer.opacity <= 0:
+        return NONE
     if layer.region != "face" or layer.opacity < 100:
         return WEAK
     if layer.effect in ("emoji", "image"):

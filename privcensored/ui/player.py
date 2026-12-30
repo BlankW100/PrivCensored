@@ -28,6 +28,7 @@ class Player(QThread):
         self.layers = layers  # replaced as a whole when the look changes
         self.speed = speed  # may change while playing
         self.show_original = False
+        self.at_end = False  # played to the end, not stopped
         self._shown = threading.Event()
         self._shown.set()
         self._stop = threading.Event()
@@ -81,6 +82,7 @@ class Player(QThread):
                     return
                 last_shown = perf_counter()
                 self.frame_ready.emit(pixels, time, small)
+            self.at_end = True
         except Exception as error:
             self.failed.emit(str(error))
         finally:

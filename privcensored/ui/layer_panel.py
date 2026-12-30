@@ -15,7 +15,7 @@ from ..effects import (
     emoji_names, load_picture, privacy_level,
 )
 from .theme import LEVEL_COLORS
-from .widgets import ComboBox, Slider
+from .widgets import keep_focus, ComboBox, Slider
 
 UPLOAD = "Upload own image..."
 ADVICE = {
@@ -73,6 +73,7 @@ class LookBox(QFrame):
         form.setContentsMargins(0, 4, 0, 4)
         form.setVerticalSpacing(9)
         self._build_form(form, self.layer)
+        keep_focus(self._page)
         self._box.addWidget(self._page)
         self._page.setVisible(self.header.isChecked())
 
@@ -356,6 +357,11 @@ class LayerPanel(QFrame):
             look.show_layer(next(iter(self._of(kind)), None))
         self._notify()
 
+    def forget(self, layers: list[Layer]) -> None:
+        """The file is gone, and another one's look may get the same id."""
+        for kind in ("face", "body"):
+            self.aside.pop((id(layers), kind), None)
+
     def _turn(self, kind: str, on: bool) -> None:
         """Turn faces or body parts on or off. Their settings are kept."""
         if on:
@@ -372,11 +378,16 @@ class LayerPanel(QFrame):
         level = privacy_level(self.layers)
         face, body = bool(self._of("face")), bool(self._of("body"))
         body_only = body and not face
+        see_through = [name for name, on, kind in (("Faces", face, "face"), ("18+ body parts", body, "body"))
+                       if on and all(layer.opacity <= 0 for layer in self._of(kind))]
         self.badge.setText("Faces are not covered" if body_only else f"Privacy: {LEVEL_NAMES[level]}")
         self.badge.setStyleSheet(
             f"background: {LEVEL_COLORS[level]}; color: white; border-radius: 6px; padding: 6px; font-weight: 600;"
         )
-        self.advice.setText("Turn on Faces to hide who it is." if body_only else ADVICE[level])
+        advice = "Turn on Faces to hide who it is." if body_only else ADVICE[level]
+        if see_through:
+            advice = f"{' and '.join(see_through)}: the opacity is 0, so nothing is hidden. Raise it."
+        self.advice.setText(advice)
         self.face_box.setChecked(face)
         self.body_box.setChecked(body)
         self.changed.emit()

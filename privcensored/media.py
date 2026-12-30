@@ -9,6 +9,7 @@ import io
 import os
 import zipfile
 from fractions import Fraction
+from functools import cached_property
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -19,7 +20,7 @@ from av.video.reformatter import Colorspace
 from PIL import Image, ImageCms, ImageOps
 
 from .detector import Face
-from .effects import Layer, apply_layers, is_moving
+from .effects import Layer, apply_layers, is_covered, is_moving
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_TYPES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
@@ -52,13 +53,22 @@ def export_suffix(source: str | Path, layers: list[Layer], video: str, photo: st
 
 def output_path(source: str | Path, folder: str | Path, suffix: str) -> Path:
     """A free file name such as 'clip_censored.mp4'. Never an existing file."""
-    stem, folder = Path(source).stem, Path(folder)
-    candidate = folder / f"{stem}_censored{suffix}"
-    number = 2
+    return free_path(Path(folder), f"{_short(Path(source).stem, 200)}_censored", suffix)
+
+
+def free_path(folder: Path, name: str, suffix: str) -> Path:
+    """This name, or with a number behind it if there already is such a file."""
+    candidate, number = folder / f"{name}{suffix}", 2
     while candidate.exists():
-        candidate = folder / f"{stem}_censored_{number}{suffix}"
+        candidate = folder / f"{name}_{number}{suffix}"
         number += 1
     return candidate
+
+
+def _short(name: str, size: int) -> str:
+    """Systems allow 255 bytes for a file name, and some letters take three."""
+    raw = name.encode("utf-8", "ignore")
+    return name if len(raw) <= size else raw[:size].decode("utf-8", "ignore")
 
 
 def make_zip(files: list[Path], target: Path) -> None:
@@ -74,7 +84,7 @@ def make_zip(files: list[Path], target: Path) -> None:
 
 
 def partial_path(target: Path) -> Path:
-    return target.with_name(f"{target.stem}.partial{target.suffix}")
+    return target.with_name(f"{_short(target.stem, 220)}.partial{target.suffix}")
 
 
 # --- Images -----------------------------------------------------------------
@@ -83,10 +93,18 @@ def partial_path(target: Path) -> Path:
 INVISIBLE = 16  # of 255: what is more transparent than this cannot be seen
 
 
+def _eight_bits(im: Image.Image) -> Image.Image:
+    """Pillow cuts off 16-bit grey instead of scaling it, which gives plain white."""
+    if im.mode != "I" and not im.mode.startswith("I;16"):
+        return im
+    grey = np.asarray(im)
+    return Image.fromarray((grey >> 8 if grey.max() > 255 else grey).astype(np.uint8))
+
+
 def load_image(path: str | Path) -> tuple[np.ndarray, np.ndarray | None]:
     """Return (BGR pixels, transparency or None), turned the right way up."""
     with Image.open(path) as im:
-        im = ImageOps.exif_transpose(im)
+        im = _eight_bits(ImageOps.exif_transpose(im))
         profile = im.info.get("icc_profile")
         alpha = None
         if "A" in im.getbands() or "transparency" in im.info:
@@ -132,7 +150,7 @@ def shrink(pixels: np.ndarray, faces: list[Face], longest: int) -> tuple[np.ndar
     scale = longest / max(pixels.shape[:2])
     if scale >= 1:
         return pixels, faces
-    size = (round(pixels.shape[1] * scale), round(pixels.shape[0] * scale))
+    size = tuple(max(1, round(side * scale)) for side in pixels.shape[1::-1])
     return cv2.resize(pixels, size, interpolation=cv2.INTER_AREA), [f.scaled(scale) for f in faces]
 
 
@@ -180,10 +198,36 @@ class Picture:
         return np.ascontiguousarray(small.to_ndarray())
 
 
+def _length(container, stream) -> float:
+    """Seconds of video according to the file, or 0 if it does not say."""
+    if stream.duration:
+        return float(stream.duration * stream.time_base)
+    if not container.duration:
+        return 0.0
+    if stream.start_time and stream.start_time * stream.time_base > 0.1:
+        return 0.0  # some programs count from the start of the clock, others from the first picture
+    return container.duration / av.time_base
+
+
+def _measured_length(path: str | Path) -> float:
+    """Streamed recordings do not store their length. Reading through is quick,
+    because no picture has to be decoded. Opened apart, because another reader
+    of the same container would lose its place."""
+    first = last = None
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        for packet in container.demux(stream):
+            if packet.pts is not None:
+                first = packet.pts if first is None else min(first, packet.pts)
+                last = max(last or 0, packet.pts + (packet.duration or 0))
+        return float((last - first) * stream.time_base) if last else 0.0
+
+
 class VideoReader:
     """Random access and playback for the preview."""
 
     def __init__(self, path: str | Path):
+        self.path = path
         self.container = av.open(str(path))
         if not self.container.streams.video:
             self.container.close()
@@ -191,13 +235,11 @@ class VideoReader:
         self.stream = self.container.streams.video[0]
         self.stream.codec_context.thread_type = "AUTO"
         self.start = float((self.stream.start_time or 0) * self.stream.time_base)
-        self.duration = self._duration()
         self.position = 0.0  # time of the last frame from frame_at
 
-    def _duration(self) -> float:
-        if self.stream.duration:
-            return float(self.stream.duration * self.stream.time_base)
-        return (self.container.duration or 0) / av.time_base
+    @cached_property
+    def duration(self) -> float:
+        return _length(self.container, self.stream) or _measured_length(self.path)
 
     def frame_at(self, seconds: float) -> np.ndarray:
         target = self.start + max(0.0, seconds)
@@ -290,16 +332,32 @@ class _H264Sink:
         cc.options = {"crf": str(CRF), "preset": "veryfast"}
         # Label the colours, so players do not guess and shift them.
         cc.colorspace, cc.color_primaries, cc.color_trc, cc.color_range = 1, 1, 1, 1
+        self._waiting = None  # the last packet, until it is known if more follow
+        self._ahead = None  # how much earlier than shown pictures are decoded
 
     def write(self, pixels: np.ndarray, pts: int) -> None:
         frame = av.VideoFrame.from_ndarray(pixels, format="bgr24").reformat(
             format="yuv420p", dst_colorspace=Colorspace.ITU709
         )
         frame.pts, frame.time_base = pts, self.time_base
-        self.out.mux(self.stream.encode(frame))
+        self._mux(self.stream.encode(frame))
 
-    def close(self) -> None:
-        self.out.mux(self.stream.encode(None))
+    def _mux(self, packets) -> None:
+        for packet in packets:
+            if self._waiting is not None:
+                self.out.mux(self._waiting)
+            if self._ahead is None:
+                self._ahead = packet.pts - packet.dts
+            self._waiting = packet
+
+    def close(self, end: int = 0) -> None:
+        """`end` is when the last picture disappears. Without it a still ending is
+        lost: screen recordings often hold one picture for seconds."""
+        self._mux(self.stream.encode(None))
+        if self._waiting is not None:
+            if end > self._waiting.pts:
+                self._waiting.duration = max(1, end - self._ahead - self._waiting.dts)
+            self.out.mux(self._waiting)
 
 
 class _Sound:
@@ -309,6 +367,7 @@ class _Sound:
         self.out = out
         cc = source.codec_context
         self.resampler = None
+        self.next = None  # where the next piece starts, in samples
         if cc.name == "aac":
             self.stream = out.add_stream_from_template(source)
             self.stream.metadata.clear()
@@ -330,7 +389,31 @@ class _Sound:
 
     def _encode(self, frame) -> None:
         for piece in self.resampler.resample(frame):
-            self.out.mux(self.stream.encode(piece))
+            for part in self._in_line(piece):
+                self.out.mux(self.stream.encode(part))
+
+    def _in_line(self, piece) -> list:
+        """Make the pieces follow each other exactly. The times in the file are
+        rounded, and the encoder refuses pieces that overlap by even a little."""
+        rate, parts = piece.sample_rate, []
+        start = self.next if piece.pts is None else round(piece.pts * piece.time_base * rate)
+        if self.next is None:
+            self.next = start or 0
+        gap = start - self.next if start is not None else 0
+        if gap < -rate // 5:
+            return []  # this was already heard
+        if gap > rate // 5:  # a real pause
+            while gap > 0:
+                quiet = av.AudioFrame(piece.format.name, piece.layout.name, min(gap, rate))
+                for plane in quiet.planes:
+                    plane.update(bytes(plane.buffer_size))
+                quiet.sample_rate = rate
+                parts.append(quiet)
+                gap -= quiet.samples
+        for part in [*parts, piece]:
+            part.pts, part.time_base = self.next, Fraction(1, rate)
+            self.next += part.samples
+        return [*parts, piece]
 
     def close(self) -> None:
         if self.resampler is not None:
@@ -378,7 +461,7 @@ def _encode(source, partial, layers, faces_at, quality, progress, cancelled) -> 
         vin.codec_context.thread_type = "AUTO"
         ain = inp.streams.audio[0] if inp.streams.audio and not gif else None
         rate = vin.average_rate or vin.guessed_rate or Fraction(30)
-        length = float(vin.duration * vin.time_base) if vin.duration else (inp.duration or 0) / av.time_base
+        length = _length(inp, vin) or _measured_length(source)
         start = float((vin.start_time or 0) * vin.time_base)
 
         # The output size is known only after rotation, so peek at a frame.
@@ -392,7 +475,8 @@ def _encode(source, partial, layers, faces_at, quality, progress, cancelled) -> 
         sink = _GifSink(out, width, height) if gif else _H264Sink(out, width, height, rate, vin.time_base)
         sound = _Sound(out, ain) if ain is not None else None
 
-        last_pts = None
+        last_pts = censored = None
+        shown = time = 0.0  # how long the last picture stays, and when it starts
         next_gif_time = 0.0
         for packet in inp.demux([s for s in (vin, ain) if s is not None]):
             if cancelled():
@@ -402,6 +486,7 @@ def _encode(source, partial, layers, faces_at, quality, progress, cancelled) -> 
                 continue
             for frame in packet.decode():
                 time = max(0.0, (frame.time or 0.0) - start)
+                shown = float((frame.duration or 0) * vin.time_base)
                 if gif and time < next_gif_time - 1e-3:
                     continue
                 pixels = _upright(frame)
@@ -420,10 +505,15 @@ def _encode(source, partial, layers, faces_at, quality, progress, cancelled) -> 
                     last_pts = pts
                     sink.write(censored, pts)
                 count += 1
-                with_faces += any(face.enabled for face in faces)
+                with_faces += any(is_covered(face, layers) for face in faces)
                 if length:
                     progress(min(0.99, time / length))
-        sink.close()
+        if not gif:
+            sink.close(last_pts + round(shown / vin.time_base) if last_pts is not None else 0)
+        else:
+            if censored is not None and time + shown > next_gif_time + 0.1:
+                sink.write(censored, time + shown - 1 / GIF_FPS)  # keep a still ending
+            sink.close()
         if sound:
             sound.close()
     progress(1.0)

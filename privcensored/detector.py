@@ -47,6 +47,7 @@ class Face:
     points: np.ndarray = field(repr=False)
     score: float = 1.0
     enabled: bool = True
+    forced: bool = False  # 18+: covered by hand, although the look leaves this kind out
     manual: bool = False
     # Faces found on a turned copy of the picture: how far it was turned
     # (radians) and the size of the box along that direction.
@@ -191,7 +192,8 @@ class FaceDetector:
         out_h = max(1, int(np.ceil((abs(sin) * width + abs(cos) * height) * scale - 1e-6)))
         if degrees:
             # Turning the picture by -turn makes a face tilted by +turn upright.
-            small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            size = max(1, round(width * scale)), max(1, round(height * scale))
+            small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
             sh, sw = small.shape[:2]
             m = np.array([[cos, sin, 0], [-sin, cos, 0]], np.float64)
             m[:, 2] = np.array([out_w, out_h]) / 2 - m[:, :2] @ [sw / 2, sh / 2]

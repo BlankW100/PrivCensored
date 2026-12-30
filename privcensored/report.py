@@ -26,7 +26,9 @@ from .recovery import Session
 CHILD = "PRIVCENSORED_CHILD"
 FROZEN_SECONDS = 8
 KEPT_REPORTS = 10
+START_FAILED = 70
 REASONS = {
+    START_FAILED: "The program could not start. The end of the log says why.",
     0xC0000005: "A library used memory it should not have (access violation).",
     0xC0000374: "Memory was damaged by a library (heap corruption).",
     0xC0000409: "A library stopped the program because of an internal error.",

@@ -13,7 +13,7 @@ from PySide6.QtGui import QAction, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
 
 from ..body import PARTS
-from .widgets import ComboBox
+from .widgets import ComboBox, keep_focus
 
 KINDS = {"face": "Faces", **PARTS}
 
@@ -27,6 +27,7 @@ class Card:
     drawn: bool
     tip: str = ""
     kind: str = "face"
+    left_out: bool = False  # the look does not cover this kind
     time: str = ""  # videos: when they are seen, such as "0:02 - 0:05"
 
 
@@ -117,6 +118,8 @@ class PeopleStrip(QWidget):
         for card in cards:
             switch = self.switches[card.person]
             switch.setText("Remove" if card.drawn else "Covered" if card.covered else "Visible")
+            switch.setToolTip("" if card.covered or not card.left_out else
+                              "The cover chosen on the right leaves this kind out. Click to cover it anyway")
             switch.setProperty("off", not card.covered)
             switch.style().unpolish(switch)
             switch.style().polish(switch)
@@ -164,6 +167,7 @@ class PeopleStrip(QWidget):
             column.addStretch(1)
             row.addWidget(box)
         row.addStretch(1)
+        keep_focus(page)
         self.area.setWidget(page)
 
     def select(self, person: int) -> None:

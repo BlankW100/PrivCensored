@@ -13,7 +13,7 @@ import cv2
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QAbstractButton, QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
@@ -21,13 +21,13 @@ from .. import __version__
 from ..body import PARTS
 from ..detector import Face, Nudge, same_face
 from ..effects import (
-    EFFECTS, REGIONS, Layer, apply_layers, face_angle, is_moving, layer_areas, points_reliable, split_layers,
+    EFFECTS, REGIONS, Layer, apply_layers, face_angle, is_covered, is_moving, layer_areas, layer_covers, points_reliable, split_layers,
     wants_body, wants_faces,
 )
 from ..engine import forget_gpu_test, remember_gpu_test
 from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
-    export_suffix, is_image, output_path, shrink,
+    export_suffix, free_path, is_image, output_path, shrink,
 )
 from .. import recovery
 from ..power import POWER_LEVELS, searches_for, slots, stay_awake, threads_for
@@ -43,11 +43,12 @@ from .player import VIEW_SIDE, Player
 from .preview import Cover, Preview
 from .timeline import Timeline
 from .track_workers import AnalysisWorker, FollowWorker, GpuTestWorker
-from .widgets import ComboBox, Slider
+from .widgets import ComboBox, Slider, keep_focus
 
 DEFAULT_SENSITIVITY = 40
 SPEEDS = {"0.5x": 0.5, "1x": 1.0, "2x": 2.0, "4x": 4.0}
 SKIP_SECONDS = 5
+MISSING_IMAGE = "Your own image was moved or deleted, so a black cover is shown. Upload it again."
 KIND_NAMES = {"face": "Faces", "body": "18+"}
 
 
@@ -174,16 +175,36 @@ class MainWindow(QMainWindow):
         self.detect_timer.timeout.connect(self._detect_again)
         self.glitch_timer = QTimer(self, interval=70)  # keeps a moving glitch moving
         self.glitch_timer.timeout.connect(self._render)
-        QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._play_or_pause)
+        QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._space)
         QShortcut(QKeySequence(Qt.Key.Key_F11), self, self._toggle_fullscreen)
         self.leave_key = QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self._toggle_fullscreen)
         self.leave_key.setEnabled(False)
         QShortcut(QKeySequence.StandardKey.Undo, self, self._undo)
-        QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self._skip(-SKIP_SECONDS))
-        QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self._skip(SKIP_SECONDS))
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self._arrow(-1))
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self._arrow(1))
         delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.files, self._remove_file)
         delete.setContext(Qt.ShortcutContext.WidgetShortcut)
+        keep_focus(self)
         self._update_state()
+
+    # --- keys ---
+
+    def _space(self) -> None:
+        """Presses the button that was reached with Tab, or else plays the video."""
+        widget = QApplication.focusWidget()
+        if isinstance(widget, QAbstractButton) and widget.window() is self:
+            widget.click()
+        elif isinstance(widget, QComboBox) and widget.window() is self:
+            widget.showPopup()
+        else:
+            self._play_or_pause()
+
+    def _arrow(self, way: int) -> None:
+        widget = QApplication.focusWidget()
+        if isinstance(widget, QSlider) and widget is not self.timeline and widget.window() is self:
+            widget.setValue(widget.value() + way * widget.singleStep())
+        else:
+            self._skip(way * SKIP_SECONDS)
 
     # --- layout ---
 
@@ -400,6 +421,7 @@ class MainWindow(QMainWindow):
         if row < 0 or self.worker:
             return
         self._stop_searches(self.media[row].path)
+        self.panel.forget(self.media[row].layers)
         self.files.blockSignals(True)
         self.files.takeItem(row)
         del self.media[row]
@@ -411,6 +433,8 @@ class MainWindow(QMainWindow):
         self._stop_player()
         self._stop_follow()
         self.resume = False
+        if self.detect_timer.isActive() and any(file is self.file for file in self.media):
+            self._forget_results(self.file)  # the sensitivity was changed a moment ago
         for timer in (self.seek_timer, self.detect_timer, self.glitch_timer):
             timer.stop()
         if self.reader:
@@ -492,7 +516,7 @@ class MainWindow(QMainWindow):
                 results[name] = copy(file.analysis)
             files.append(Saved(
                 file.path, stamp_of(file.path), [layer.to_dict() for layer in file.layers], file.sensitivity,
-                list(file.faces), file.done, name, name and (file.analysis.visible, file.analysis.adjust),
+                list(file.faces), file.done, name, name and (file.analysis.visible, file.analysis.forced, file.analysis.adjust),
             ))
         self.saver.ask([(files, self.files.currentRow(), results)])
 
@@ -512,7 +536,7 @@ class MainWindow(QMainWindow):
                 people = [(face.person, 0.0, face) for face in file.faces]
                 if old.analysis and (analysis := recovery.vault().read(old.analysis)):
                     file.analysis = analysis
-                    analysis.visible, analysis.adjust = old.choices
+                    analysis.visible, analysis.forced, analysis.adjust = old.choices
                     people = [(p.number, analysis.times[p.best], p.faces[p.best]) for p in analysis.people]
                 if people:
                     wanted.append((file.path, people))
@@ -635,29 +659,33 @@ class MainWindow(QMainWindow):
 
     def _detect_again(self) -> None:
         file = self.file
-        if self.frame is None or not file:
+        if not file:
             return
+        self._stop_follow()
+        self._forget_results(file)
+        self._search_next()
+        if self.frame is None:
+            return  # still opening, or it cannot be opened
         if self.reader:
-            self._stop_searches(file.path)
-            self._stop_follow()
-            file.outdated = file.analysis or file.outdated
-            file.analysis, file.problems = None, {}
-            file.undo.clear()
             self.faces = self._find_in_frame(self.frame)
-            self._show_status(file)
-            self._search_next()
-        else:
-            # Keep everything the user changed by hand.
-            kept = [f for f in self.faces if f.manual or not f.enabled or f.adjust]
-            file.faces, file.done, file.problems = kept, frozenset(), {}
-            file.thumbs = {f.person: file.thumbs[f.person] for f in kept if f.person in file.thumbs}
-            file.undo.clear()
-            file.round += 1
-            self._show_status(file)
-            self._search_photos()
         self.preview.select(-1)
         self._faces_changed()
         self._update_state(info=False)
+
+    def _forget_results(self, file: MediaFile) -> None:
+        """Search this file anew, but keep everything the user changed by hand."""
+        file.undo.clear()
+        file.problems = {}
+        if is_image(file.path):
+            file.faces = [f for f in file.faces if f.manual or not f.enabled or f.forced or f.adjust]
+            file.done = frozenset()
+            file.thumbs = {f.person: file.thumbs[f.person] for f in file.faces if f.person in file.thumbs}
+            file.round += 1
+        else:
+            self._stop_searches(file.path)
+            file.outdated = file.analysis or file.outdated
+            file.analysis = None
+        self._show_status(file)
 
     # --- changes by hand ---
 
@@ -698,37 +726,61 @@ class MainWindow(QMainWindow):
     def _can_edit(self) -> bool:
         return self.frame is not None and (self.reader is None or self.file.ready)
 
+    def _knows(self, person: int) -> bool:
+        """Is this person still there? The row may be a moment behind."""
+        if not self.file:
+            return False
+        if self.reader:
+            return any(p.number == person for p in self.file.analysis.people) if self.file.analysis else False
+        return any(f.person == person for f in self.file.faces)
+
     def _toggle_person(self, person: int) -> None:
-        if not self._can_edit():
+        if not self._can_edit() or not self._knows(person):
             return
         self._remember()
-        if self.reader:
-            analysis = self.file.analysis
-            if next(p for p in analysis.people if p.number == person).drawn:
-                analysis.remove(person)
-            else:
-                analysis.visible = analysis.visible ^ {person}
+        face = self._face_of(person)
+        if face.manual and self.reader:
+            self.file.analysis.remove(person)
+        elif face.manual:
+            self.file.faces = [f for f in self.file.faces if f.person != person]
         else:
-            face = next(f for f in self.file.faces if f.person == person)
-            if face.manual:
-                self.file.faces = [f for f in self.file.faces if f.person != person]
-            else:
-                self._change_face(person, enabled=not face.enabled)
+            self._cover([person], not (face.enabled and self._fits(face)))
         self._faces_changed()
+
+    def _face_of(self, person: int) -> Face:
+        """This person as a face, with the user's choices."""
+        if not self.reader:
+            return next(f for f in self.file.faces if f.person == person)
+        analysis = self.file.analysis
+        found = next(p for p in analysis.people if p.number == person)
+        return replace(next(iter(found.faces.values())), person=person, manual=found.drawn,
+                       enabled=person not in analysis.visible, forced=person in analysis.forced)
+
+    def _fits(self, face: Face) -> bool:
+        """Does the look cover this kind?"""
+        return any(layer_covers(layer, face) for layer in self.file.layers)
+
+    def _cover(self, people: list[int], cover: bool) -> None:
+        """Cover also what the look leaves out, if that is what was clicked."""
+        for person in people:
+            face = self._face_of(person)
+            if face.manual:
+                continue
+            forced = cover and (face.forced or not self._fits(face))
+            if self.reader:
+                analysis = self.file.analysis
+                analysis.visible = analysis.visible - {person} if cover else analysis.visible | {person}
+                analysis.forced = analysis.forced | {person} if forced else analysis.forced - {person}
+            else:
+                self._change_face(person, enabled=cover, forced=forced)
 
     def _cover_everyone(self, cover: bool, shown: list[int]) -> None:
         """Cover or uncover all cards in the row, which may be filtered."""
+        shown = [person for person in shown if self._knows(person)]
         if not self._can_edit():
             return
         self._remember()
-        if self.reader:
-            analysis = self.file.analysis
-            people = {p.number for p in analysis.people if not p.drawn and p.number in shown}
-            analysis.visible = frozenset(analysis.visible - people if cover else analysis.visible | people)
-        else:
-            self.file.faces = [
-                replace(f, enabled=cover or f.manual) if f.person in shown else f for f in self.file.faces
-            ]
+        self._cover(shown, cover)
         self._faces_changed()
 
     def _nudge(self, person: int, region: str, nudge: Nudge) -> None:
@@ -762,6 +814,8 @@ class MainWindow(QMainWindow):
 
     def _copy_details(self, person: int) -> None:
         """Numbers only, so a problem can be reported without showing the picture."""
+        if not self._knows(person):
+            return
         if self.reader:
             analysis = self.file.analysis
             found = next(p for p in analysis.people if p.number == person)
@@ -784,10 +838,16 @@ class MainWindow(QMainWindow):
         """Show one frame of the open video."""
         self._stop_player()
         self.resume = False
-        self._quietly(self.timeline, round(self.file.analysis.times[index] / self.reader.duration * 1000))
+        self._quietly(self.timeline, self._place(self.file.analysis.times[index]))
         self._show_video_frame(self.file.analysis.times[index])
 
+    def _place(self, time: float) -> int:
+        """Where a moment is on the timeline."""
+        return round(time / self.reader.duration * 1000) if self.reader.duration else 0
+
     def _go_to_start(self, person: int) -> None:
+        if not self._knows(person):
+            return
         found = next(p for p in self.file.analysis.people if p.number == person)
         self.preview.select(person)
         self.people.select(person)
@@ -796,6 +856,8 @@ class MainWindow(QMainWindow):
 
     def _pick(self, person: int) -> None:
         """Clicked in the row. In a video, go to a moment that shows them."""
+        if not self._knows(person):
+            return
         if self.preview.selected == person:
             person = -1
         self.preview.select(person)
@@ -821,8 +883,8 @@ class MainWindow(QMainWindow):
             self.people.show_text("Nothing to search for. Turn on Faces or 18+ body parts at the top right.")
         elif not self.reader:
             cards = [
-                Card(f.person, _name(f.kind, n, f.manual), file.thumbs.get(f.person), f.enabled, f.manual,
-                     kind=f.kind)
+                Card(f.person, _name(f.kind, n, f.manual), file.thumbs.get(f.person), is_covered(f, file.layers),
+                     f.manual, kind=f.kind, left_out=not self._fits(f))
                 for n, f in enumerate(file.faces, 1) if self._wanted(f.kind)
             ]
             if cards or not file.missing:
@@ -836,10 +898,11 @@ class MainWindow(QMainWindow):
                 if self._wanted(p.kind):
                     name = _name(p.kind, n, p.drawn)
                     start, end = (_clock(analysis.times[i]) for i in p.seen)
+                    face = self._face_of(p.number)
                     when = start if start == end else f"{start} - {end}"
                     cards.append(Card(
-                        p.number, name, p.thumb, p.number not in analysis.visible, p.drawn, f"{name}, seen {when}",
-                        kind=p.kind, time=when,
+                        p.number, name, p.thumb, is_covered(face, file.layers), p.drawn, f"{name}, seen {when}",
+                        kind=p.kind, left_out=not self._fits(face), time=when,
                     ))
             self.people.show_cards(cards, self.preview.selected, self._search_note(file))
         else:
@@ -1154,15 +1217,21 @@ class MainWindow(QMainWindow):
             return
         self.time = time
         self.preview.set_frame(picture, faces, [], False)
-        if self.reader.duration:
-            self._quietly(self.timeline, round(time / self.reader.duration * 1000))
+        self._quietly(self.timeline, self._place(time))
         self._show_clock()
         self.player.shown()
 
     def _on_play_end(self) -> None:
-        if self.sender() is self.player:
-            self.player = None
-            self.play_button.setText("Play")
+        player = self.player
+        if player is None or self.sender() is not player:
+            return
+        self.player = None
+        self.play_button.setText("Play")
+        if player.at_end:  # the last picture can be edited, and Play starts again
+            self._show_video_frame(self.time)
+            self._quietly(self.timeline, self.timeline.maximum())
+        else:
+            self._render()
 
     def _stop_player(self) -> None:
         player, self.player = self.player, None
@@ -1189,9 +1258,12 @@ class MainWindow(QMainWindow):
             time = perf_counter() if moving else self.time
             try:
                 picture = apply_layers(picture, faces, self.file.layers, time)
-            except (OSError, ValueError) as error:
-                self._say(str(error), warn=True)
-                moving = False
+            except (OSError, ValueError):  # the own image is gone: never show what is below it
+                safe = [replace(layer, effect="cover") if layer.effect == "image" else layer
+                        for layer in self.file.layers]
+                picture = apply_layers(picture, faces, safe, time)
+                self.panel.badge.setText("Own image is missing")
+                self._say(MISSING_IMAGE, warn=True)
         faces = [f for f in faces if self._wanted(f.kind)] if self.file else []
         self.preview.set_frame(picture, faces, self._covers(faces), self._can_edit())
         if moving != self.glitch_timer.isActive():
@@ -1221,7 +1293,12 @@ class MainWindow(QMainWindow):
         if not self.reader and self.file.missing and not self.preview.drawing and self.preview.selected < 0:
             self._say("Searching this photo in the background. You can already open other files.")
             return
-        active = sum(face.enabled and self._wanted(face.kind) for face in self.faces)
+        if any(_image_gone(layer) for layer in self.file.layers):
+            self._say(MISSING_IMAGE, warn=True)
+            return
+        listed = [face for face in self.faces if self._wanted(face.kind)]
+        active = sum(is_covered(face, self.file.layers) for face in listed)
+        rest = f", {len(listed) - active} visible" if active < len(listed) else ""
         where = " in this frame" if self.reader else ""
         if self.preview.drawing:
             what = {"face": "face", **PARTS}[self.draw_kind].lower()
@@ -1232,10 +1309,10 @@ class MainWindow(QMainWindow):
                 text += " The change follows the person. Change it again at another moment to blend between the two."
             self._say(text)
         elif self.reader:
-            self._say(f"{active} covered{where}. Press Play to check the whole video before you share it.",
+            self._say(f"{active} covered{rest}{where}. Press Play to check the whole video before you share it.",
                       warn=not active)
         else:
-            self._say(f"{active} covered. Click a face to adjust its cover, or double-click to uncover it.",
+            self._say(f"{active} covered{rest}. Click a face to adjust its cover, or double-click to uncover it.",
                       warn=not active)
 
     def _update_tools(self) -> None:
@@ -1287,8 +1364,10 @@ class MainWindow(QMainWindow):
         for file in files:
             if not file.layers:
                 problem = "has no censoring. Turn on Faces or 18+ body parts first."
-            elif any(l.effect == "image" and not Path(l.image_path).is_file() for l in file.layers):
+            elif any(l.effect == "image" and not l.image_path for l in file.layers):
                 problem = "uses 'Own image' but has no image yet. Upload one first."
+            elif any(_image_gone(l) for l in file.layers):
+                problem = "uses an own image that was moved or deleted. Upload it again, or choose another style."
             else:
                 continue
             QMessageBox.information(self, "PrivCensored", f"{file.path.name} {problem}")
@@ -1309,9 +1388,12 @@ class MainWindow(QMainWindow):
             return
         target = Path(name)
         if target.suffix.lower() != suffix:
-            target = target.with_name(target.name + suffix)
-            if target.exists():  # the window only asked about the name as typed
-                target = output_path(target.with_suffix(""), target.parent, suffix)
+            # The window only asked about the name as typed, so never replace a file.
+            target = free_path(target.parent, target.name, suffix)
+        if any(target.resolve() == file.path.resolve() for file in self.media):
+            QMessageBox.information(self, "PrivCensored", f"{target.name} is one of the files in your list, and "
+                                    "originals are never replaced. Choose another name.")
+            return
         self._start([self.file], target, "file")
 
     def _export_all(self) -> None:
@@ -1334,7 +1416,7 @@ class MainWindow(QMainWindow):
             if name:
                 target = Path(name)
                 if target.suffix.lower() != ".zip":
-                    target = output_path(target, target.parent, ".zip")
+                    target = free_path(target.parent, target.name, ".zip")
                 self._start(self.media, target, "zip")
 
     def _start(self, files: list[MediaFile], target: Path, mode: str) -> None:
@@ -1404,6 +1486,11 @@ class MainWindow(QMainWindow):
         self.preview.setFocus()
 
     def closeEvent(self, event) -> None:
+        if self.worker and self.isVisible() and QMessageBox.question(
+            self, "PrivCensored", "An export is still running. Stop it and close?"
+        ) != QMessageBox.StandardButton.Yes:
+            event.ignore()
+            return
         self.hide()  # the rest can take a moment
         self.save_timer.stop()
         for worker in (self.saver, self.thumbs, self.loader):
@@ -1428,6 +1515,10 @@ class MainWindow(QMainWindow):
         if self.reader:
             self.reader.close()
         event.accept()
+
+
+def _image_gone(layer: Layer) -> bool:
+    return layer.effect == "image" and bool(layer.image_path) and not Path(layer.image_path).is_file()
 
 
 def _clock(seconds: float) -> str:
