@@ -29,12 +29,13 @@ def run_app() -> int:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
-    from .power import run_at_full_speed
+    from .power import no_crash_dumps, run_at_full_speed
     from .ui.main_window import MainWindow
     from .ui.theme import apply_theme
 
     again = recovery.take_key()
     report.start_log()
+    no_crash_dumps()
     run_at_full_speed()
     app = QApplication(sys.argv)
     app.setApplicationName("PrivCensored")

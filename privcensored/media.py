@@ -80,6 +80,9 @@ def partial_path(target: Path) -> Path:
 # --- Images -----------------------------------------------------------------
 
 
+INVISIBLE = 16  # of 255: what is more transparent than this cannot be seen
+
+
 def load_image(path: str | Path) -> tuple[np.ndarray, np.ndarray | None]:
     """Return (BGR pixels, transparency or None), turned the right way up."""
     with Image.open(path) as im:
@@ -99,6 +102,10 @@ def load_image(path: str | Path) -> tuple[np.ndarray, np.ndarray | None]:
                 except (ImageCms.PyCMSError, OSError):
                     pass
         rgb = np.asarray(im.convert("RGB"))
+    if alpha is not None:
+        # Invisible areas can still hold the colours of a picture, which any
+        # photo editor brings back. Nobody sees them here, so nobody would check.
+        rgb = np.where(alpha[..., None] < INVISIBLE, np.uint8(255), rgb)
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), alpha
 
 

@@ -980,3 +980,17 @@ def test_leftovers_of_a_power_cut_are_removed(tmp_path):
     session = Session(tmp_path)
     assert not old.exists()
     session.end()
+
+
+def test_nothing_hides_in_transparent_areas(tmp_path):
+    """The colours under a fully transparent area must not reach the export."""
+    pixels = np.full((40, 40, 4), 200, np.uint8)
+    pixels[:20, :, :3] = np.arange(20 * 40 * 3).reshape(20, 40, 3) % 255
+    pixels[:10, :, 3], pixels[10:20, :, 3] = 0, 3
+    Image.fromarray(pixels).save(tmp_path / "a.png")
+    colours, alpha = load_image(tmp_path / "a.png")
+    for name in ("b.png", "b.jpg"):
+        export_photo(tmp_path / name, colours, alpha, [], [Layer()])
+        result = np.asarray(Image.open(tmp_path / name).convert("RGBA"))
+        assert np.ptp(result[:18, :, :3]) <= 2, name
+    assert (np.asarray(Image.open(tmp_path / "b.png"))[..., 3] == pixels[..., 3]).all()

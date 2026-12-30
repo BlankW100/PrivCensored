@@ -71,6 +71,27 @@ def run_at_full_speed() -> None:
         pass  # an older Windows, which does not slow programs down this way
 
 
+def no_crash_dumps() -> None:
+    """Windows may save the memory of a crashed program to disk, and send it to
+    Microsoft. Ours holds the user's pictures. PrivCensored makes its own report."""
+    if sys.platform != "win32":
+        try:
+            import resource
+
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        except (ImportError, OSError, ValueError):
+            pass
+        return
+    import ctypes
+
+    try:
+        fail_critical_errors, no_fault_box = 0x0001, 0x0002
+        ctypes.windll.kernel32.SetErrorMode(fail_critical_errors | no_fault_box)
+        ctypes.windll.wer.WerSetFlags(1)  # no copy of the heap in reports
+    except (OSError, AttributeError):
+        pass
+
+
 def stay_awake(on: bool) -> None:
     """Stop the PC from going to sleep in the middle of a search or export."""
     if sys.platform != "win32":
