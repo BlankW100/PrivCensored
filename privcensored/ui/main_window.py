@@ -22,6 +22,7 @@ from ..effects import (
     EFFECTS, REGIONS, Layer, apply_layers, face_angle, is_moving, layer_areas, points_reliable, wants_body,
     wants_faces,
 )
+from ..engine import forget_gpu_test, remember_gpu_test
 from ..media import (
     IMAGE_TYPES, PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, VIDEO_TYPES, VideoReader, expand_paths,
     export_suffix, is_image, load_image, output_path, shrink,
@@ -204,6 +205,8 @@ class MainWindow(QMainWindow):
         box.addWidget(self.power_text)
         self.options = Options(self.settings, self)
         self.options.gpu.clicked.connect(self._gpu_clicked)
+        if self.options.gpu.isChecked():
+            remember_gpu_test(self.settings.value("gpu_card", 0, type=int))
         row = QHBoxLayout()
         row.addWidget(QLabel("Model"))
         self.model_button = ModelButton(self.options)
@@ -752,21 +755,25 @@ class MainWindow(QMainWindow):
     def _gpu_clicked(self, on: bool) -> None:
         self.settings.setValue("gpu", on)
         if on and not self.gpu_tester:
+            forget_gpu_test()
             self.options.gpu.setEnabled(False)
-            self.options.gpu.setText("Testing graphics card...")
+            self.options.show_test(0, "Starting")
             self.gpu_tester = GpuTestWorker()
+            self.gpu_tester.advanced.connect(self.options.show_test)
             self.gpu_tester.ready.connect(self._gpu_tested)
             self.gpu_tester.start()
 
     def _gpu_tested(self, test) -> None:
         self.gpu_tester.wait()
         self.gpu_tester = None
-        self.options.gpu.setText("Use graphics card for the heavy models")
         self.options.gpu.setEnabled(True)
         self.options.gpu.setChecked(test.usable)
         self.settings.setValue("gpu", test.usable)
+        self.settings.setValue("gpu_card", test.card)
         text = test.text + (" It is used for videos you search from now on." if test.usable else "")
-        QMessageBox.information(self.options if self.options.isVisible() else self, "PrivCensored", text)
+        self.options.show_test_result(text)
+        if not self.options.isVisible():
+            QMessageBox.information(self, "PrivCensored", text)
 
     def _search_next(self) -> None:
         """Start as many searches as allowed, the open video first."""

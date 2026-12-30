@@ -23,6 +23,7 @@ import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -228,48 +229,95 @@ def engine_name() -> str:
 # --- Is the graphics card any good? --------------------------------------------
 
 
-def gpu_test() -> GpuTest:
+def gpu_test(progress: Callable[[float, str], None] = lambda _done, _text: None) -> GpuTest:
     """Try the graphics card once. This happens in a separate process, because a
     faulty driver can take the whole program down."""
     global _result
     with _lock:
         if _result is None:
-            _result = _ask_other_process()
+            _result = _ask_other_process(progress)
         return _result
 
 
-def _ask_other_process() -> GpuTest:
+def remember_gpu_test(card: int) -> None:
+    """The card passed the test before, so do not test it again at every start."""
+    global _result
+    if _result is None and 0 <= card < len(CARDS):
+        _result = GpuTest(True, "The graphics card passed the test before.", card)
+
+
+def forget_gpu_test() -> None:
+    global _result
+    _result = None
+
+
+def _ask_other_process(progress) -> GpuTest:
+    failed = GpuTest(False, "The graphics card test did not finish, so the processor is used.")
     try:
-        done = subprocess.run(
+        process = subprocess.Popen(
             [sys.executable, "-m", "privcensored.engine"], cwd=Path(__file__).parent.parent,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        return GpuTest(**json.loads(done.stdout.strip().splitlines()[-1]))
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, IndexError):
-        return GpuTest(False, "The graphics card test did not finish, so the processor is used.")
+    except OSError:
+        return failed
+    limit = threading.Timer(180, process.kill)  # a driver can hang
+    limit.start()
+    try:
+        for line in process.stdout:
+            try:
+                message = json.loads(line)
+                if "done" in message:
+                    progress(message["done"], message["text"])
+                else:
+                    failed = GpuTest(**message)  # the answer, always the last line
+            except (ValueError, TypeError, KeyError):
+                continue  # something a driver printed
+        process.wait()
+    finally:
+        limit.cancel()
+        process.stdout.close()
+    return failed
 
 
-def _time(run, blob: np.ndarray):
+_RUNS = 8
+
+
+def _time(run, blob: np.ndarray, step):
     run(blob)  # the first run is slow
+    step()
     start = perf_counter()
-    for _ in range(8):
+    for _ in range(_RUNS):
         result = run(blob)
-    return (perf_counter() - start) / 8 * 1000, result
+        step()
+    return (perf_counter() - start) / _RUNS * 1000, result
 
 
-def _test_here() -> GpuTest:
+def _test_here(progress=lambda _done, _text: None) -> GpuTest:
+    per_part, parts = _RUNS + 2, len(CARDS) + 1  # loading, a first run, the timed runs
+    done, text = 0, "Measuring the processor"
+
+    def step() -> None:
+        nonlocal done
+        done += 1
+        progress(done / (per_part * parts), text)
+
     # The large model is the one worth moving, so test with that.
     name = "nudenet_640m.onnx"
     blob = np.random.default_rng(0).uniform(0, 1, (1, 3, 640, 640)).astype(np.float32)
+    progress(0, text)
     plain = Net(name)
-    cpu_ms, _ = _time(plain.run, blob)
+    cpu_ms, _ = _time(plain.run, blob, step)
     plain._fast = None
     right = plain.run(blob)  # by the full model, like on the card
     best, wrong, problem = None, False, ""
     for card in range(len(CARDS)):
+        done, text = per_part * (card + 1) - 1, f"Trying graphics option {card + 1} of {len(CARDS)}"
+        step()
         try:
-            ms, result = _time(_CardModel(name, card).run, blob)
+            model = _CardModel(name, card)
+            step()
+            ms, result = _time(model.run, blob, step)
         except Exception as error:
             problem = problem or str(error)
             continue
@@ -277,10 +325,11 @@ def _test_here() -> GpuTest:
             wrong = True
         elif best is None or ms < best[0] * 0.8:
             best = ms, card
+    progress(1, "Done")
     if best is None:
         if wrong:
             return GpuTest(False, "The graphics card gave different results, so it is not used.")
-        return GpuTest(False, f"No graphics card could be used. {problem[:200]}")
+        return GpuTest(False, f"No graphics card could be used: {problem[:200]}")
     speeds = f"{best[0]:.0f} ms per picture, processor {cpu_ms:.0f} ms"
     if best[0] > cpu_ms * 0.85:
         return GpuTest(False, f"The graphics card is not faster on this PC ({speeds}), so it is not used.")
@@ -288,4 +337,5 @@ def _test_here() -> GpuTest:
 
 
 if __name__ == "__main__":
-    print(json.dumps(asdict(_test_here())))
+    answer = _test_here(lambda done, text: print(json.dumps({"done": done, "text": text}), flush=True))
+    print(json.dumps(asdict(answer)), flush=True)

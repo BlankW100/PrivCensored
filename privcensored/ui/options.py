@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout, QLabel, QMenu, QPushButton,
+    QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout, QLabel, QMenu, QProgressBar, QPushButton,
     QRadioButton, QVBoxLayout, QWidget,
 )
 
@@ -12,15 +12,15 @@ from ..body import has_big_model
 from ..tracking import DETECTORS, SearchSetup
 from .track_workers import EngineWorker
 
-# Name -> (in the menu, on the options page, speed 1-3, accuracy 1-3).
+# Name -> (in the menu, on the options page, speed, accuracy).
 DETECTOR_TEXTS = {
-    "Light": ("fastest", "For slower PCs and clear faces. One main model per picture.", 3, 1),
-    "Standard": ("balanced", "For masks and difficult angles. Two models together.", 2, 2),
-    "Thorough": ("slowest", "For very fast movement. Two models on every single frame.", 1, 3),
+    "Light": ("fast, basic", "For slower PCs and clear faces. One main model per picture.", "Fast", "Basic"),
+    "Standard": ("medium, advanced", "For masks and difficult angles. Two models together.", "Medium", "Advanced"),
+    "Thorough": ("slow, best", "For very fast movement. Two models on every single frame.", "Slow", "Best"),
 }
 CHECK_TEXTS = {
-    "Small": ("fast", "One small model finds parts, and looks at every match again.", 3, 2),
-    "Large": ("accurate", "A much larger model also searches, and has the last word.", 1, 3),
+    "Small": ("fast, basic", "One small model finds parts, and looks at every match again.", "Fast", "Basic"),
+    "Large": ("medium, best", "A much larger model also searches, and has the last word.", "Medium", "Best"),
 }
 
 
@@ -62,6 +62,14 @@ class Options(QDialog):
         self.gpu.setToolTip("Tests your graphics card first. It is used only if it is correct and faster")
         self.gpu.setChecked(settings.value("gpu", False, type=bool))
         box.addWidget(self.gpu)
+        self.test_bar = QProgressBar()
+        self.test_bar.setAccessibleName("Graphics card test")
+        self.test_bar.setRange(0, 100)
+        self.test_text = self._hint("")
+        self.test_bar.hide()
+        self.test_text.hide()
+        box.addWidget(self.test_bar)
+        box.addWidget(self.test_text)
         box.addWidget(self._hint(
             "New choices are used for files searched from now on. For a file that is already done,\n"
             "press \"Search again\" on the main window."
@@ -93,11 +101,25 @@ class Options(QDialog):
         self.settings.setValue("body_check", name)
         self._refresh()
 
+    # --- graphics card test ---
+
+    def show_test(self, done: float, text: str) -> None:
+        self.test_bar.setValue(round(done * 100))
+        self.test_text.setText(f"{text}... This can take a minute or two. You can close this page meanwhile.")
+        self.test_bar.show()
+        self.test_text.show()
+
+    def show_test_result(self, text: str) -> None:
+        self.test_bar.hide()
+        self.test_text.setText(text)
+        self.test_text.show()
+
     # --- page ---
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self.engine_worker:  # once, and in the background: it loads the large model
+            self.engine_text.setText("Getting the engine for the large 18+ model ready...")
             self.engine_worker = EngineWorker()
             self.engine_worker.ready.connect(
                 lambda name: self.engine_text.setText(f"Chosen for the large 18+ model on this PC: {name}")
@@ -126,9 +148,11 @@ class Options(QDialog):
             grid.addWidget(button, line, 0)
             grid.addWidget(self._hint(text), line, 1)
             for column, title, value in ((2, "Speed", speed), (3, "Accuracy", accuracy)):
-                dots = QLabel("\u25cf" * value + "\u25cb" * (3 - value))
-                dots.setAccessibleName(f"{title} {value} of 3")
-                grid.addWidget(dots, line, column)
+                good = {"Fast": "high", "Best": "high", "Medium": "middle", "Advanced": "middle"}.get(value, "low")
+                word = QLabel(value, objectName=f"{good}level")
+                word.setAccessibleName(f"{title}: {value}")
+                word.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                grid.addWidget(word, line, column)
         return frame
 
     def _refresh(self) -> None:

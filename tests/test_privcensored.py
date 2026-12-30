@@ -863,3 +863,13 @@ def test_an_engine_with_wrong_answers_is_not_used(monkeypatch):
     net = engine.Net("nudenet_640m.onnx")
     blob, right = engine.reference("nudenet_640m")
     assert net._fast is None and np.abs(engine.summary(net.run(blob)) - right).max() < 0.01
+
+
+def test_the_graphics_card_test_reports_progress(monkeypatch):
+    from privcensored import engine
+
+    seen = []
+    monkeypatch.setattr(engine, "_result", None)
+    result = engine.gpu_test(lambda done, text: seen.append(done))
+    assert not result.usable or result.card in range(len(engine.CARDS))
+    assert seen[0] == 0 and seen[-1] == 1 and seen == sorted(seen) and len(seen) > 10

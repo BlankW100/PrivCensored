@@ -51,9 +51,10 @@ class AnalysisWorker(_Worker):
 
 class GpuTestWorker(_Worker):
     ready = Signal(object)  # GpuTest
+    advanced = Signal(float, str)  # 0 to 1, what it is doing
 
     def work(self) -> None:
-        self.ready.emit(gpu_test())
+        self.ready.emit(gpu_test(self.advanced.emit))
 
 
 class EngineWorker(_Worker):

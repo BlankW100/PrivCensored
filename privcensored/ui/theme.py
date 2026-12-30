@@ -43,6 +43,10 @@ QSlider::groove:horizontal { height: 4px; background: #4b535a; border-radius: 2p
 QSlider::sub-page:horizontal { background: #37a597; border-radius: 2px; }
 QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #e6e8ea; }
 QSlider::handle:horizontal:focus { background: #6fd8ca; }
+QLabel#highlevel, QLabel#middlelevel, QLabel#lowlevel { border-radius: 9px; padding: 2px 10px; font-weight: 600; }
+QLabel#highlevel { background: #1d5c53; color: #b9f3ea; }
+QLabel#middlelevel { background: #3a434a; color: #e3e8ec; }
+QLabel#lowlevel { background: #5a4522; color: #ffe0a8; }
 QProgressBar { background: #1b1e21; border: 1px solid #4b535a; border-radius: 6px; text-align: center; }
 QProgressBar::chunk { background: #23776c; border-radius: 5px; }
 QScrollBar:vertical { background: transparent; width: 10px; }
