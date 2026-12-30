@@ -873,3 +873,10 @@ def test_the_graphics_card_test_reports_progress(monkeypatch):
     result = engine.gpu_test(lambda done, text: seen.append(done))
     assert not result.usable or result.card in range(len(engine.CARDS))
     assert seen[0] == 0 and seen[-1] == 1 and seen == sorted(seen) and len(seen) > 10
+
+
+def test_eyes_and_mouth_together_draw_the_same_as_two_covers(frame, face):
+    both = apply_layers(frame, [face], [Layer(region="both", effect="cover")])
+    apart = apply_layers(frame, [face], [Layer(region=r, effect="cover") for r in ("eyes", "mouth")])
+    assert np.array_equal(both, apart) and not np.array_equal(both, frame)
+    assert len(region_areas(face, Layer(region="both", effect="cover"))) == 2

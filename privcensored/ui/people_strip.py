@@ -12,6 +12,11 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QAction, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
 
+from ..body import PARTS
+from .widgets import ComboBox
+
+KINDS = {"face": "Faces", **PARTS}
+
 
 @dataclass
 class Card:
@@ -21,6 +26,7 @@ class Card:
     covered: bool
     drawn: bool
     tip: str = ""
+    kind: str = "face"
     time: str = ""  # videos: when they are seen, such as "0:02 - 0:05"
 
 
@@ -37,23 +43,31 @@ class PeopleStrip(QWidget):
     toggled = Signal(int)
     time_clicked = Signal(int)
     details_wanted = Signal(int)
-    all_set = Signal(bool)  # True covers everyone
+    all_set = Signal(bool, object)  # cover or not, the numbers of the cards shown
 
     def __init__(self):
         super().__init__()
         self.pictures: dict[int, QToolButton] = {}
         self.switches: dict[int, QPushButton] = {}
         self._shown: list = []
+        self._cards: list[Card] = []
+        self._selected, self._note = -1, ""
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(4)
         top = QHBoxLayout()
         self.title = QLabel(objectName="heading")
         top.addWidget(self.title, 1)
-        self.cover = QPushButton("Cover all")
-        self.cover.clicked.connect(lambda: self.all_set.emit(True))
-        self.uncover = QPushButton("Uncover all")
-        self.uncover.clicked.connect(lambda: self.all_set.emit(False))
+        self.filter = ComboBox()
+        self.filter.setAccessibleName("Show only")
+        self.filter.setSizeAdjustPolicy(ComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.filter.setToolTip("Show only one kind in this row. The covers in the picture do not change")
+        self.filter.activated.connect(lambda _index: self._show())
+        self.cover = QPushButton()
+        self.cover.clicked.connect(lambda: self.all_set.emit(True, list(self.pictures)))
+        self.uncover = QPushButton()
+        self.uncover.clicked.connect(lambda: self.all_set.emit(False, list(self.pictures)))
+        top.addWidget(self.filter)
         top.addWidget(self.cover)
         top.addWidget(self.uncover)
         root.addLayout(top)
@@ -66,13 +80,34 @@ class PeopleStrip(QWidget):
     def show_text(self, text: str) -> None:
         """Only a line of text, while there is nothing to list yet."""
         self.title.setText(text)
-        for widget in (self.cover, self.uncover, self.area):
+        for widget in (self.filter, self.cover, self.uncover, self.area):
             widget.setVisible(False)
-        self._shown = []
+        self._shown, self._cards = [], []
 
     def show_cards(self, cards: list[Card], selected: int, note: str = "") -> None:
+        self._cards, self._selected, self._note = cards, selected, note
+        wanted = self.filter.currentData() or ""
+        counts = {kind: sum(card.kind == kind for card in cards) for kind in KINDS}
+        self.filter.clear()
+        self.filter.addItem(f"Show all ({len(cards)})", "")
+        for kind, count in counts.items():
+            if count:
+                self.filter.addItem(f"{KINDS[kind]} ({count})", kind)
+        self.filter.setCurrentIndex(max(0, self.filter.findData(wanted)))
+        self._show()
+
+    def show_everything(self) -> None:
+        """Stop filtering, for example because another file was opened."""
+        self.filter.setCurrentIndex(0)
+
+    def _show(self) -> None:
+        kind, selected = self.filter.currentData(), self._selected
+        cards = [card for card in self._cards if not kind or card.kind == kind]
         text = f"{len(cards)} found. Click one to see where it is." if cards else "Nothing was found."
-        self.title.setText(f"{text}  {note}".strip())
+        self.title.setText(f"{text}  {self._note}".strip())
+        self.filter.setVisible(self.filter.count() > 2)  # not for one kind only
+        self.cover.setText("Cover these" if kind else "Cover all")
+        self.uncover.setText("Uncover these" if kind else "Uncover all")
         for widget in (self.cover, self.uncover, self.area):
             widget.setVisible(bool(cards))
         shown = [(card.person, id(card.thumb), card.time) for card in cards]
@@ -132,6 +167,11 @@ class PeopleStrip(QWidget):
         self.area.setWidget(page)
 
     def select(self, person: int) -> None:
+        self._selected = person
+        if person not in self.pictures and any(card.person == person for card in self._cards):
+            self.show_everything()  # it was filtered out
+            self._show()
+            return
         for number, picture in self.pictures.items():
             picture.setChecked(number == person)
         if person in self.pictures:

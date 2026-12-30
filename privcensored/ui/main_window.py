@@ -12,15 +12,15 @@ from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from .. import __version__
 from ..body import PARTS, BodyDetector
 from ..detector import Face, FaceDetector, Nudge, same_face
 from ..effects import (
-    EFFECTS, REGIONS, Layer, apply_layers, face_angle, is_moving, layer_areas, points_reliable, wants_body,
-    wants_faces,
+    EFFECTS, REGIONS, Layer, apply_layers, face_angle, is_moving, layer_areas, points_reliable, split_layers,
+    wants_body, wants_faces,
 )
 from ..engine import forget_gpu_test, remember_gpu_test
 from ..media import (
@@ -37,6 +37,7 @@ from .player import VIEW_SIDE, Player
 from .preview import Cover, Preview
 from .timeline import Timeline
 from .track_workers import AnalysisWorker, FollowWorker, GpuTestWorker
+from .widgets import ComboBox, Slider
 
 DEFAULT_SENSITIVITY = 40
 SPEEDS = {"0.5x": 0.5, "1x": 1.0, "2x": 2.0, "4x": 4.0}
@@ -186,7 +187,7 @@ class MainWindow(QMainWindow):
         self.remove_button.clicked.connect(self._remove_file)
         row = QHBoxLayout()
         row.addWidget(QLabel("Power"))
-        self.power = QSlider(Qt.Orientation.Horizontal)
+        self.power = Slider(Qt.Orientation.Horizontal)
         self.power.setAccessibleName("Power")
         self.power.setRange(0, len(POWER_LEVELS) - 1)
         self.power.setPageStep(1)
@@ -236,7 +237,7 @@ class MainWindow(QMainWindow):
         self.timeline.sliderPressed.connect(self._drag_started)
         self.timeline.sliderReleased.connect(self._drag_ended)
         self.resume = False  # keep playing once the timeline is let go
-        self.speed = QComboBox()
+        self.speed = ComboBox()
         self.speed.setAccessibleName("Playback speed")
         self.speed.setToolTip("Playback speed for the preview. Exports are not changed")
         for name, value in SPEEDS.items():
@@ -277,7 +278,9 @@ class MainWindow(QMainWindow):
         self.draw_button.setCheckable(True)
         self.draw_button.setToolTip("Drag a box over something that was not found")
         self.draw_button.toggled.connect(self._set_drawing)
-        self.sensitivity = QSlider(Qt.Orientation.Horizontal)
+        self.draw_button.clicked.connect(self._ask_draw_kind)
+        self.draw_kind = "face"  # what the next drawn box covers
+        self.sensitivity = Slider(Qt.Orientation.Horizontal)
         self.sensitivity.setAccessibleName("Detection sensitivity")
         self.sensitivity.setToolTip("Higher finds more faces, but may cover things that are not faces")
         self.sensitivity.setRange(20, 80)
@@ -286,11 +289,6 @@ class MainWindow(QMainWindow):
         self.sensitivity.valueChanged.connect(self._sensitivity_changed)
         tools.addWidget(self.original)
         tools.addWidget(self.draw_button)
-        self.draw_kind = QComboBox()
-        self.draw_kind.setAccessibleName("What the drawn box covers")
-        for value, name in {"face": "Face", **PARTS}.items():
-            self.draw_kind.addItem(name, value)
-        tools.addWidget(self.draw_kind)
         self.undo_button = QPushButton("Undo")
         self.undo_button.setToolTip("Take back the last change to a cover (Ctrl+Z)")
         self.undo_button.clicked.connect(self._undo)
@@ -336,7 +334,7 @@ class MainWindow(QMainWindow):
         return bar
 
     def _option(self, key: str, choices: dict) -> QComboBox:
-        box = QComboBox()
+        box = ComboBox()
         box.setAccessibleName(key.replace("_", " "))
         for name, value in choices.items():
             box.addItem(name, value)
@@ -402,6 +400,7 @@ class MainWindow(QMainWindow):
         self.reader = self.file = None
         self.preview.select(-1)
         self.preview.fit()
+        self.people.show_everything()
         self._set_frame(None, [])
         self.time = 0.0
         self.draw_button.setChecked(False)
@@ -584,15 +583,19 @@ class MainWindow(QMainWindow):
                 self._change_face(person, enabled=not face.enabled)
         self._faces_changed()
 
-    def _cover_everyone(self, cover: bool) -> None:
+    def _cover_everyone(self, cover: bool, shown: list[int]) -> None:
+        """Cover or uncover all cards in the row, which may be filtered."""
         if not self._can_edit():
             return
         self._remember()
         if self.reader:
-            people = [p.number for p in self.file.analysis.people if not p.drawn]
-            self.file.analysis.visible = frozenset() if cover else frozenset(people)
+            analysis = self.file.analysis
+            people = {p.number for p in analysis.people if not p.drawn and p.number in shown}
+            analysis.visible = frozenset(analysis.visible - people if cover else analysis.visible | people)
         else:
-            self.file.faces = [replace(f, enabled=cover or f.manual) for f in self.file.faces]
+            self.file.faces = [
+                replace(f, enabled=cover or f.manual) if f.person in shown else f for f in self.file.faces
+            ]
         self._faces_changed()
 
     def _nudge(self, person: int, region: str, nudge: Nudge) -> None:
@@ -685,7 +688,8 @@ class MainWindow(QMainWindow):
             self.people.show_text("Nothing to search for. Turn on Faces or 18+ body parts at the top right.")
         elif not self.reader:
             cards = [
-                Card(f.person, _name(f.kind, n, f.manual), file.thumbs.get(f.person), f.enabled, f.manual)
+                Card(f.person, _name(f.kind, n, f.manual), file.thumbs.get(f.person), f.enabled, f.manual,
+                     kind=f.kind)
                 for n, f in enumerate(file.faces, 1) if self._wanted(f.kind)
             ]
             self.people.show_cards(cards, self.preview.selected)
@@ -698,7 +702,8 @@ class MainWindow(QMainWindow):
                     start, end = (_clock(analysis.times[i]) for i in p.seen)
                     when = start if start == end else f"{start} - {end}"
                     cards.append(Card(
-                        p.number, name, p.thumb, p.number not in analysis.visible, p.drawn, f"{name}, seen {when}", when
+                        p.number, name, p.thumb, p.number not in analysis.visible, p.drawn, f"{name}, seen {when}",
+                        kind=p.kind, time=when,
                     ))
             self.people.show_cards(cards, self.preview.selected, self._search_note(file))
         else:
@@ -730,15 +735,31 @@ class MainWindow(QMainWindow):
             self._follow(box)
             return
         self._remember()
-        face = replace(Face.from_box(*box), kind=self._draw_kind())
+        face = replace(Face.from_box(*box), kind=self.draw_kind)
         face = self._numbered([face], self.file.faces)[0]
         self.file.thumbs[face.person] = make_thumb(self.frame, face)
         self.file.faces = self.file.faces + [face]
         self.preview.select(face.person)
         self._faces_changed()
 
-    def _draw_kind(self) -> str:
-        return self.draw_kind.currentData() if wants_body(self.file.layers) else "face"
+    def _ask_draw_kind(self, on: bool) -> None:
+        """Which kind of thing was missed? Asked only if there is a choice."""
+        if not on:
+            return
+        self.draw_kind = "face"
+        if not wants_body(self.file.layers):
+            return
+        menu = QMenu(self)
+        menu.addAction("What was missed?").setEnabled(False)
+        for kind, name in {"face": "Face", **PARTS}.items():
+            if self._wanted(kind):
+                menu.addAction(name).setData(kind)
+        chosen = menu.exec(self.draw_button.mapToGlobal(self.draw_button.rect().bottomLeft()))
+        if chosen:
+            self.draw_kind = chosen.data()
+            self._update_info()
+        else:
+            self.draw_button.setChecked(False)
 
     # --- people in videos ---
 
@@ -882,7 +903,7 @@ class MainWindow(QMainWindow):
         return None if self.file.missing else lambda _time: []
 
     def _follow(self, box) -> None:
-        self.follower = FollowWorker(self.file.path, self.file.analysis, self.time, box, self._draw_kind())
+        self.follower = FollowWorker(self.file.path, self.file.analysis, self.time, box, self.draw_kind)
         self.follower.ready.connect(self._on_followed)
         self.follower.failed.connect(self._on_follow_failed)
         self._update_state(info=False)
@@ -1030,7 +1051,7 @@ class MainWindow(QMainWindow):
     def _covers(self, faces: list[Face]) -> list[Cover]:
         """Outlines of what is drawn, for dragging. Layers on one spot share one."""
         covers, seen = [], set()
-        for layer in self.file.layers:
+        for layer in split_layers(self.file.layers):
             if layer.region not in seen:
                 seen.add(layer.region)
                 for face, areas in layer_areas(faces, layer):
@@ -1051,7 +1072,8 @@ class MainWindow(QMainWindow):
         active = sum(face.enabled and self._wanted(face.kind) for face in self.faces)
         where = " in this frame" if self.reader else ""
         if self.preview.drawing:
-            self._say("Drag a box over what was missed.")
+            what = {"face": "face", **PARTS}[self.draw_kind].lower()
+            self._say(f"Drag a box over the missed {what}.")
         elif self.preview.selected >= 0 and self._can_edit():
             text = "Drag the cover to move it, a square to resize it, or the round handle to turn it."
             if self.reader:
@@ -1074,7 +1096,6 @@ class MainWindow(QMainWindow):
                 f.person == person and f.adjust for f in file.faces
             )
         self.reset_button.setEnabled(changed)
-        self.draw_kind.setVisible(bool(file) and wants_body(file.layers))
 
     def _update_state(self, info: bool = True) -> None:
         busy = self.worker is not None
@@ -1112,7 +1133,7 @@ class MainWindow(QMainWindow):
     def _ready(self, files: list[MediaFile]) -> bool:
         for file in files:
             if not file.layers:
-                problem = "has no censoring. Add a layer first."
+                problem = "has no censoring. Turn on Faces or 18+ body parts first."
             elif any(l.effect == "image" and not Path(l.image_path).is_file() for l in file.layers):
                 problem = "uses 'Own image' but has no image yet. Upload one first."
             else:

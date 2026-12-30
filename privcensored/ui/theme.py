@@ -5,6 +5,15 @@ LEVEL_COLORS = {3: "#2f7d52", 2: "#8f6210", 1: "#b0433c", 0: "#4a5158"}
 
 STYLE = """
 QFrame#panel { background: #23272b; border-radius: 8px; }
+QFrame#facelook, QFrame#bodylook { background: #1d2124; border-radius: 8px; border: 1px solid #353c42; }
+QFrame#facelook { border-left: 4px solid #4cc2b2; }
+QFrame#bodylook { border-left: 4px solid #e0a03c; }
+QPushButton#facelooktitle, QPushButton#bodylooktitle {
+    background: transparent; border: none; padding: 4px 0; text-align: left; font-size: 14px; font-weight: 700;
+}
+QPushButton#facelooktitle { color: #7fe0d2; }
+QPushButton#bodylooktitle { color: #f2bf6b; }
+QPushButton#facelooktitle:hover, QPushButton#bodylooktitle:hover { color: #ffffff; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: 0; }
 QLabel#heading { font-weight: 600; color: #ffffff; }
 QLabel#hint { color: #a3abb2; }

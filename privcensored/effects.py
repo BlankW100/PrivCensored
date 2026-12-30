@@ -7,7 +7,7 @@ gives the same amount of censoring on near and distant faces.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from .body import CHESTS, PARTS, pair_chests
 from .detector import Face, Nudge
 
-FACE_REGIONS = {"face": "Full face", "eyes": "Eyes", "mouth": "Mouth"}
+FACE_REGIONS = {"face": "Full face", "eyes": "Eyes", "mouth": "Mouth", "both": "Eyes and mouth"}
 # Exposed 18+ parts only. "body" means all of them except a bare male chest.
 BODY_REGIONS = {"body": "18+ body parts", **PARTS}
 REGIONS = {**FACE_REGIONS, **BODY_REGIONS}
@@ -168,6 +168,14 @@ def wants_body(layers: list[Layer]) -> bool:
     return any(layer.region in BODY_REGIONS for layer in layers)
 
 
+def split_layers(layers: list[Layer]) -> list[Layer]:
+    """Eyes and mouth are drawn and adjusted like two covers with one look."""
+    return [
+        part for layer in layers
+        for part in ([replace(layer, region=r) for r in ("eyes", "mouth")] if layer.region == "both" else [layer])
+    ]
+
+
 def layer_areas(faces: list[Face], layer: Layer) -> list[tuple[Face, list[Area]]]:
     """Where a layer draws, for every face or part it covers."""
     covered = [face for face in faces if face.enabled and layer_covers(layer, face)]
@@ -211,6 +219,8 @@ def _chest_spot(face: Face, layer: Layer, mate: Face | None, alone: bool):
 
 
 def region_areas(face: Face, layer: Layer, mate: Face | None = None, alone: bool = False) -> list[Area]:
+    if layer.region == "both":
+        return [area for part in split_layers([layer]) for area in region_areas(face, part)]
     angle = face_angle(face)
     # The box is aligned with `turn`. Work out its size along the head's tilt.
     rest = _difference(angle, face.turn)
@@ -570,7 +580,7 @@ def apply_layers(
 ) -> np.ndarray:
     """Return a censored copy of a BGR frame."""
     out = frame.copy()
-    for layer in layers:
+    for layer in split_layers(layers):
         for index, (face, areas) in enumerate(layer_areas(faces, layer)):
             who = face.person if face.person >= 0 else index
             for area in areas:

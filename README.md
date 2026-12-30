@@ -45,11 +45,11 @@ python3 -m venv .venv
 | Mosaic | Blocks across the face; square, hexagon or dot blocks |
 | Bar / solid cover | Your own text (including Chinese, Japanese and Korean), font, colours, rectangle, rounded or oval |
 | Glitch | Safe (replaces the face) or real (distorts it); moving or frozen |
-| Emoji / own image | Size, tilt, position. "Upload own image..." is in the preset, style and emoji lists; images are cut to a square |
+| Emoji / own image | Size, tilt, position. "Upload own image..." is in the style and emoji lists; images are cut to a square |
 | Blur | Strength |
 
-Every style also has opacity, size, tilt and position. Styles can be stacked and
-saved as presets.
+Every style also has opacity, size, tilt and position. Faces and 18+ body parts each have their
+own box of settings. A face cover can go over the full face, the eyes, the mouth, or eyes and mouth.
 
 ## Checking and adjusting
 
@@ -64,7 +64,9 @@ saved as presets.
 - To report a wrong cover without showing the picture, right-click its card and choose
   "Copy details for a bug report". It copies only numbers.
 - **Undo** (Ctrl+Z) takes back moving, covering, uncovering, drawing and removing.
-- "Draw missed box" adds something that was not found. In videos the box is followed for up
+- With faces and body parts in the row, a dropdown shows only one kind. "Cover these" and
+  "Uncover these" then change only that kind.
+- "Draw missed box" adds something that was not found, and asks what it is. In videos the box is followed for up
   to 10 seconds each way, until it loses the picture or the scene changes.
 - If the app is not sure where the eyes are, an eye or mouth cover grows to the whole face.
 - Press Delete to take the selected file off the list. The file itself is not deleted.
