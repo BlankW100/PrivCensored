@@ -18,6 +18,39 @@ python3 -m venv .venv
 .venv/bin/python -m privcensored
 ```
 
+## New way for every system (new, still being tested)
+
+`start.py` does the same on Windows, Linux and Mac. On Windows, `run.bat` stays the safe
+choice until this is well tested. The two do not disturb each other.
+
+1. Install Python 3.12, 3.13, 3.14 or 3.15 (64-bit) from
+   [python.org](https://www.python.org/downloads/). Many Linux systems already have it.
+2. On this GitHub page, press **Code > Download ZIP** and unpack it. No account is needed.
+3. Open a terminal in the unpacked folder and run `python start.py`
+   (on Linux and Mac: `python3 start.py`).
+
+The first start downloads 120 to 310 MB from PyPI, the public library of Python, into the
+folder `.runtime`. It needs about 1.3 GB of free space. Every file is checked before it is
+used. After that, starting needs no internet. To remove everything, delete the folder.
+
+It is made for Windows 10 and 11, macOS 14 or newer, and Linux from about 2022, such as Ubuntu
+22.04. If something is missing, it says what to do.
+
+| Command | What it does |
+|---|---|
+| `python start.py --check` | Shows versions and problems. Changes nothing, and shows no names |
+| `python start.py --reinstall` | Sets up the libraries again |
+| `python start.py --setup-only` | Sets up, but does not open the app |
+| `python start.py --pack FOLDER` | Downloads everything for a PC without internet |
+| `python start.py --from FOLDER` | Sets up from that folder, without internet |
+
+The PC without internet needs the same kind of system and the same Python version, for example
+Windows and Python 3.13.
+
+If you use [uv](https://docs.astral.sh/uv): `uv tool run --from FOLDER privcensored` also works,
+with the unpacked folder or the ZIP. It takes the newest libraries that fit, not the exact ones
+that `start.py` uses.
+
 ## What it does
 
 - Opens JPG, PNG, WebP, MP4, MOV, MKV, AVI and WebM, one at a time or by folder.
@@ -243,6 +276,9 @@ Problems are shown in a window and saved in `%APPDATA%\PrivCensored\PrivCensored
 pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest
 ```
+
+`requirements.lock` holds the exact libraries for `start.py`. After a change in
+`requirements.txt`, write it again with `python tools/make_lock.py` (needs uv).
 
 ## Roadmap
 

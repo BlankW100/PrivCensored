@@ -26,3 +26,7 @@ exports/
 
 # The original large 18+ model. The project has a half-size copy
 privcensored/models/640m.onnx
+
+# Libraries of start.py
+.runtime/
+*.egg-info/
