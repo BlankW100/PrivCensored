@@ -538,7 +538,7 @@ def test_moments_to_check(lost):
     assert "Face 2" in lost.who.tools["join"].text()
     QTest.keyClick(lost, Key.Key_C)
     assert not lost.open_checks and cards(lost)[1] == "covered" and "covered from 0:01.2" in lost.info.text()
-    assert lost.panel.badge.text() == "Privacy: Medium"
+    assert lost.panel.badge.text() == "Privacy: Strong"
     assert 1 in {f.person for f in lost.file.analysis.faces_at(1.6) if f.enabled}
     lost._undo()
     assert cards(lost)[1] == "check" and lost.file.analysis.checks()
