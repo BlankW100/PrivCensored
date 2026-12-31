@@ -1,4 +1,5 @@
 """The window: what it says must be what the export does, and no change may get lost."""
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -397,6 +398,7 @@ def test_the_window_remembers_its_shape_and_no_names(video, tmp_path):
     video.panel.open("search")
     video.panel.face_look._show_more()
     video.resize(800, 700)  # the test screen has 800 x 800
+    shape = video.width(), video.height()  # taller if the letters are
     video.close()
     settings = QSettings()
     settings.sync()
@@ -699,6 +701,7 @@ def test_preview_and_export_agree_everywhere(lost, tmp_path):
         reader.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="without a screen, Qt has no Segoe UI and draws wider letters")
 def test_buttons_are_wide_enough_for_their_words(lost):
     for people in ([], [1, 2]):
         lost._choose(people)
@@ -777,3 +780,10 @@ def test_whatever_is_clicked_the_window_tells_the_truth(lost):
     while file.undo:
         lost._undo()
     assert truth() == start and len(file.layers) == 1 and len(lost.found.cards) == 3
+
+
+def test_a_file_without_finds_does_not_promise_privacy(window, tmp_path, face):
+    open_photo(window, tmp_path, "a.png", [], [Layer(effect="cover")])
+    assert window.panel.badge.text() == "Nothing is covered"
+    open_photo(window, tmp_path, "b.png", [replace(face, manual=False, person=1)], [Layer(effect="cover")])
+    assert window.panel.badge.text() == "Privacy: Strong"

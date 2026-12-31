@@ -493,7 +493,7 @@ class LookPanel(QFrame):
         self.settings = settings
         self.layers: list[Layer] = [Layer()]
         self.person: Card | None = None
-        self.maybe_bare = 0
+        self.maybe_bare, self.found = 0, True
         self.aside: dict[tuple[int, str], list[Layer]] = {}  # settings of what is turned off, for each file
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -562,11 +562,11 @@ class LookPanel(QFrame):
                 self.face_look.only = self.body_look.only = False
             self.show_look(self.layers)
 
-    def show_count(self, text: str, maybe_bare: int = 0) -> None:
+    def show_count(self, text: str, maybe_bare: int = 0, found: bool = True) -> None:
         """`maybe_bare` is the number of open moments where someone may be uncovered."""
         self.count.setText(text)
         self.count.setVisible(bool(text))
-        self.maybe_bare = maybe_bare
+        self.maybe_bare, self.found = maybe_bare, found
         self._rate()
 
     def _of(self, kind: str) -> list[Layer]:
@@ -615,6 +615,10 @@ class LookPanel(QFrame):
             advice = f"{' and '.join(see_through)}: the opacity is 0, so nothing is hidden. Raise it."
         elif any(layer.opacity <= 0 for layer in self.layers):
             advice = "The opacity is 0 in one of the looks, so something stays visible. Raise it."
+        if not self.found:
+            self.badge.setText("Nothing is covered")
+            self.badge.setStyleSheet(f"background: {LEVEL_COLORS[WEAK]};")
+            advice = "If someone is in it, use Draw a missed one, or More on the left."
         if self.maybe_bare:  # "Strong" would promise too much
             self.badge.setText("Check first")
             self.badge.setStyleSheet(f"background: {LEVEL_COLORS[WEAK]};")
