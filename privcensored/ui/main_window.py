@@ -956,7 +956,8 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
             text = "" if cards else "Nothing was found. Look closely, and draw a box over what was missed."
         self.found.show_cards(cards, f"Found in this {'photo' if file.photo else 'video'}", text)
         self.panel.show_count("" if not file.layers else _count(cards, len(self.open_checks)) if not file.missing else
-                              "The search is not finished yet.")
+                              "The search is not finished yet.",
+                              sum(check.covered is not True for check in self.open_checks) if file.layers else 0)
         known = {card.person for card in cards}
         if not known.issuperset(self.chosen):
             self._choose([person for person in self.chosen if person in known])

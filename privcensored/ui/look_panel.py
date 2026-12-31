@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..effects import (
-    BODY_REGIONS, CHEST_STYLES, EFFECTS, EMOJI_DIR, FACE_REGIONS, FONTS, LEVEL_NAMES, RANDOM_EMOJI, Layer,
+    BODY_REGIONS, CHEST_STYLES, EFFECTS, EMOJI_DIR, FACE_REGIONS, FONTS, LEVEL_NAMES, RANDOM_EMOJI, WEAK, Layer,
     drop_looks, emoji_names, general_layers, load_picture, privacy_level,
 )
 from .icons import TEXT, icon
@@ -493,6 +493,7 @@ class LookPanel(QFrame):
         self.settings = settings
         self.layers: list[Layer] = [Layer()]
         self.person: Card | None = None
+        self.maybe_bare = 0
         self.aside: dict[tuple[int, str], list[Layer]] = {}  # settings of what is turned off, for each file
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -561,9 +562,12 @@ class LookPanel(QFrame):
                 self.face_look.only = self.body_look.only = False
             self.show_look(self.layers)
 
-    def show_count(self, text: str) -> None:
+    def show_count(self, text: str, maybe_bare: int = 0) -> None:
+        """`maybe_bare` is the number of open moments where someone may be uncovered."""
         self.count.setText(text)
         self.count.setVisible(bool(text))
+        self.maybe_bare = maybe_bare
+        self._rate()
 
     def _of(self, kind: str) -> list[Layer]:
         return [layer for layer in self.layers if (layer.region in BODY_REGIONS) == (kind == "body")]
@@ -611,4 +615,8 @@ class LookPanel(QFrame):
             advice = f"{' and '.join(see_through)}: the opacity is 0, so nothing is hidden. Raise it."
         elif any(layer.opacity <= 0 for layer in self.layers):
             advice = "The opacity is 0 in one of the looks, so something stays visible. Raise it."
+        if self.maybe_bare:  # "Strong" would promise too much
+            self.badge.setText("Check first")
+            self.badge.setStyleSheet(f"background: {LEVEL_COLORS[WEAK]};")
+            advice = "Someone may be uncovered at a yellow moment. Press N to go there."
         self.advice.setText(advice)

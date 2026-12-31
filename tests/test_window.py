@@ -529,6 +529,7 @@ def test_dragging_the_ends(lost):
 
 def test_moments_to_check(lost):
     assert cards(lost) == {1: "check", 2: "covered", 3: "covered"}
+    assert lost.panel.badge.text() == "Check first"  # and not that the privacy is fine
     assert "One moment to check" in lost.panel.count.text() and lost.files.info(0).state == "check"
     assert not lost.who.shown_tools and lost.who.next.isVisible()  # calm until something is chosen
     QTest.keyClick(lost, Key.Key_N)
@@ -537,6 +538,7 @@ def test_moments_to_check(lost):
     assert "Face 2" in lost.who.tools["join"].text()
     QTest.keyClick(lost, Key.Key_C)
     assert not lost.open_checks and cards(lost)[1] == "covered" and "covered from 0:01.2" in lost.info.text()
+    assert lost.panel.badge.text() == "Privacy: Medium"
     assert 1 in {f.person for f in lost.file.analysis.faces_at(1.6) if f.enabled}
     lost._undo()
     assert cards(lost)[1] == "check" and lost.file.analysis.checks()
