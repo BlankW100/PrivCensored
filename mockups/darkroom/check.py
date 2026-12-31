@@ -220,6 +220,59 @@ def videos(b):
     ok("videos: no errors", not g.errors, g.errors); ok("videos: no requests", not g.requests, g.requests); p.close()
 
 
+def rough(b):
+    """What a careless or a very precise person runs into."""
+    g = Page(b, (1440, 900)); p = g.p; m = p.mouse; look = "F().look.face"
+    said = lambda: g.text("#toast")
+    ok("small pictures show the emoji covers", g.js("(()=>{const px=c=>[...c.getContext('2d').getImageData(0,0,256,132).data],b=document.createElement('canvas');fileThumb(b,files[3]);const x=px(b);return px(document.querySelector('.file[data-f=garden] canvas')).filter((v,i)=>Math.abs(v-x[i])>40).length<20})()"))
+    p.click(".item [data-pick='1']"); c = g.cover(1); g.drag(c["x"], c["y"], 100, -200); ok("a cover cannot be lost outside the picture", g.js("(()=>{const f=frame(F(),get(1),0);return f.x>-20&&f.y>-20})()")); g.key("Control+z")
+    for text in ("1e9", "4-2", "--5", "12 3", "0x1F"):
+        p.fill("#n-size", text); g.key("Enter")
+        ok(f"{text} is not taken for a number", g.js(look + ".size") == 100 and p.input_value("#n-size") == "100" and "Type a number" in said())
+    for text, value in (("-5", 50), ("9" * 400, 250), ("", 250), ("120%", 120), ("99,6", 100)):
+        p.fill("#n-size", text); g.key("Enter"); ok(f"size {text[:6] or 'empty'} becomes {value}", g.js(look + ".size") == value)
+    p.locator("#r-size").focus(); p.wait_for_timeout(1000); n = g.js("undoS.length"); g.key("ArrowRight"); p.wait_for_timeout(1000); g.key("ArrowRight"); ok("slider keys with a pause are two steps to undo", g.js("undoS.length") == n + 2)
+    p.click("#area"); p.select_option("#area", "eyes"); p.wait_for_timeout(50); g.key("v"); ok("shortcuts work after choosing from a list", g.js(look + ".area") == "eyes" and g.who(1)["cov"] == []); g.key("Control+z", "Control+z")
+    p.click("[data-style=bar]"); p.click("#btext"); g.key("Escape"); ok("Esc leaves a text field", g.js("document.activeElement===document.body"))
+    p.click("[data-style=solid]"); p.click("[data-scope=one]"); p.fill("#n-size", "140"); g.key("Enter"); ok("own look by number shows the way back", p.is_visible("#same") and g.js("document.activeElement.id") == "n-size")
+    p.click("#same"); ok("then changes count for all again", p.get_attribute("[data-scope=all]", "aria-pressed") == "true")
+    p.fill("#n-size", "50"); g.key("Enter"); ok("a small cover is not called full", "small or see-through" in g.text("#privacy"))
+    p.fill("#n-sens", "80"); g.key("Enter"); p.click(".item [data-pick='5']"); p.click("[data-scope=one]"); p.fill("#n-sens", "50"); g.key("Enter"); ok("no look for someone who is gone", "Face 4" not in g.text("[data-scope=one]") and p.get_attribute("[data-scope=all]", "aria-pressed") == "true")
+    strip = "[...document.querySelector('.file[data-f=pier] canvas').getContext('2d').getImageData(0,0,256,132).data]"; far = lambda x, y: sum(abs(i - j) > 40 for i, j in zip(x, y)); a = g.js(strip); p.click("#useall"); p.wait_for_timeout(300); c = g.js(strip); g.key("Control+z"); p.wait_for_timeout(300); ok("undo of one look for all, also in the small pictures", far(a, c) > 500 and not far(a, g.js(strip)))
+    p.click("[data-fold=search]"); p.click("#again"); p.click("#exportb"); ok("export names the file that is searched", "museum.jpg is still" in g.text("#export")); g.key("Escape")
+    # keys in the middle of a drag
+    g.open("pier"); start = g.js("JSON.stringify(files.map(take))"); c = g.cover(1); g.drag(c["x"], c["y"], c["x"] + 30, c["y"], up=False); g.key("ArrowRight", "Control+z", "v"); m.move(c["x"] + 50, c["y"]); m.up(); p.wait_for_timeout(60)
+    ok("keys wait while a cover is dragged", g.js("F().id") == "pier" and len(g.who(1)["keys"]) == 1 and bool(g.who(1)["cov"])); g.key("Control+z"); ok("and undo is exact", g.js("JSON.stringify(files.map(take))") == start)
+    g.key("d"); p.mouse.move(700, 400); p.wait_for_timeout(50); ok("the pressed Draw button can be read", g.js("(()=>{const s=getComputedStyle($('draw'));return s.backgroundColor!==s.color&&s.backgroundColor==='rgb(230, 232, 233)'})()"))
+    p.hover("#draw"); ok("also under the mouse", g.js("getComputedStyle($('draw')).backgroundColor") == "rgb(230, 232, 233)")
+    g.drag(500, 300, 560, 360, up=False); g.key("Escape"); m.move(600, 400); m.up(); ok("Esc stops drawing", not p.is_visible("#drawbar") and g.js("F().people.length") == 2)
+    # videos
+    g.open("party"); g.open("museum"); ok("an old message does not stay", not g.js("$('toast').classList.contains('on')")); g.open("party")
+    p.click("[data-on=face]"); g.key("Home", "n", "c"); ok("no false 'covered' when faces are off", "turned off" in said() and g.js("openChecks().length") == 3)
+    x, y = g.at(1, 5); x2, _ = g.at(1, 8); g.drag(x, y, x2, y); g.key("v"); ok("off: V changes only the part", len(g.who(1)["cov"]) == 3)
+    g.js("seek(28)"); g.key("d"); q = g.js("(()=>{const b=cv.getBoundingClientRect(),q=SCENES.party.cast.gus.at(28),c=toScreen(q.x,q.y);return[c.x+b.left,c.y+b.top,q.r*V.s]})()"); g.drag(q[0] - q[2], q[1] - q[2], q[0] + q[2], q[1] + q[2]); ok("off: a drawn box says it is not covered", "not covered" in said())
+    g.key("Control+z", "Control+z", "Control+z"); g.key("d", "Space"); p.wait_for_timeout(100); g.drag(q[0] - q[2], q[1] - q[2], q[0] + q[2], q[1] + q[2], up=False); ok("drawing stops the video", not g.js("S.playing")); m.up(); g.key("Escape")
+    g.js("while(undoS.length)undo()"); g.open("party"); a, b2 = g.at(3, 14), g.at(3, 18); g.drag(*a, *b2); g.key("c")
+    ok("a part covers those pictures and no others", g.js("""(()=>{const f=F(),p=get(3),all=f.people;S.sel.clear();for(let i=295;i<640;i++){f.t=i/25;const q=poseOf(f,p,f.t),c=toScreen(q.x,q.y),r=q.r*V.s*.6;if(c.x<0||c.x>V.w)continue;
+        const g=()=>cx.getImageData((c.x-r)*V.d,(c.y-r)*V.d,2*r,2*r).data.join();S.before=true;paint();const a=g();S.before=false;f.people=[p];paint();f.people=all;if((a!==g())!==(f.t>=14&&f.t<18))return false}return true})()"""), g.who(3)["cov"])
+    p.click(".item [data-pick='4']"); p.locator(".lane[data-id='4'] .hd").last.focus(); g.key("ArrowLeft"); ok("one bare picture counts as partly", "Partly" in g.text(".item[data-id='4']"))
+    g.key("f"); p.wait_for_timeout(200); ok("no dead button in full screen", not p.is_visible("#foldtl")); g.key("Escape"); p.wait_for_timeout(200)
+    # a video that is still searched
+    g.open("street"); p.click(".item [data-pick='1']"); ok("no end to drag at the edge of the search", p.locator(".lane[data-id='1'] .hd").count() == 1)
+    g.js("seek(20)"); g.key("]"); ok("no part where nothing was searched", g.js("S.part") is None)
+    p.click("#n-size"); p.keyboard.type("7"); g.js("F().done=.999"); p.wait_for_timeout(900); p.keyboard.type("5"); ok("typing goes on when the search ends", p.input_value("#n-size") == "75"); g.key("Enter"); ok("and counts", g.js("lookOf(F(),get(1)).size") == 75)
+    g.errors = [e for e in g.errors if "willReadFrequently" not in e]  # from reading the pixels above
+    ok("rough use: no errors", not g.errors, g.errors); ok("rough use: no requests", not g.requests, g.requests); p.close()
+    # the white line around what the keyboard is on
+    g = Page(b, (1180, 700)); p = g.p; p.click("#tryx"); g.open("party"); p.click(".item [data-pick='1']"); cut = []
+    for _ in range(75):
+        p.keyboard.press("Tab")
+        found = g.js("""(()=>{const e=document.activeElement,r=e.getBoundingClientRect(),s=getComputedStyle(e),o=(parseFloat(s.outlineWidth)||0)+(parseFloat(s.outlineOffset)||0);if(e===document.body||e.id==='clock'||e.closest('.val'))return'';if(s.outlineStyle==='none')return'none: '+e.id;
+            for(let q=e.parentElement;q;q=q.parentElement){if(getComputedStyle(q).overflowY==='visible')continue;const b=q.getBoundingClientRect();if(r.left-o<b.left-.5||r.top-o<b.top-.5||r.right+o>b.right+.5||r.bottom+o>b.bottom+.5)return'cut: '+(e.dataset.k||e.id)}return''})()""")
+        if found: cut.append(found)
+    ok("keyboard focus can always be seen", not cut, cut); p.close()
+
+
 CLIPPED = """[...document.querySelectorAll('button,input,select,label,h1,h2,p')].filter(e=>e.checkVisibility()&&!e.closest('.sr,#tl,.items,.files,.pb')).filter(e=>{
   const r=e.getBoundingClientRect();return r.left<-1||r.top<-1||r.right>innerWidth+1||r.bottom>innerHeight+1||(e.tagName==='BUTTON'&&!e.matches('.file,.pick,.fold')&&e.scrollWidth>e.clientWidth+1)}).map(e=>e.id||e.textContent.slice(0,30))"""
 OVERLAP = """(()=>{const l=[...document.querySelectorAll('.bar button,.bar input,.bar select,.bar .tn,.tb button,.tb .what,header button,header .tag')].filter(e=>e.checkVisibility()).map(e=>[e.id||e.textContent,e.getBoundingClientRect()]),o=[];
@@ -254,7 +307,7 @@ def sandbox(b):
 
 with sync_playwright() as play:
     browser = play.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
-    for part in (photos, videos, sizes, sandbox):
+    for part in (photos, videos, rough, sizes, sandbox):
         part(browser)
     browser.close()
 print(f"\n{passed} ok, {len(failed)} failed", *failed, sep="\n  ")

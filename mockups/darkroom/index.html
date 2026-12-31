@@ -38,14 +38,14 @@ svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-widt
 
 /* buttons */
 .b{height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--edge);background:var(--raise);display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;flex:none}
-.b:hover:not(:disabled){background:#2b3033}
+.b:hover:not(:disabled):not([aria-pressed=true]){background:#2b3033}
 .b.sq{width:32px;padding:0}
 .b[aria-pressed=true]{background:var(--text);color:#17191b;border-color:var(--text);font-weight:600}
 .b.go{background:var(--tealfill);border-color:var(--tealfill);color:#0b1d1a;font-weight:700}
 .b.go:hover:not(:disabled){background:#48cab8}
 .b.warn{background:var(--check);border-color:var(--check);color:#221c00;font-weight:700}
 .b.warn:hover:not(:disabled){background:#ffe27c}
-.b.ghost{background:transparent}
+.b.ghost:not([aria-pressed=true]):not(:hover){background:transparent}
 .b.small{height:28px;padding:0 10px}
 .b.small.sq{width:28px;padding:0}
 .link{border:0;background:transparent;padding:4px 0;color:var(--teal);font-weight:600;display:inline-flex;gap:6px;align-items:center}
@@ -65,7 +65,7 @@ header .grow{flex:1}
 .seg button{flex:1;height:30px;border-radius:6px;border:1px solid var(--edge);background:transparent;padding:0 4px;white-space:nowrap}
 .seg button:hover:not(:disabled):not([aria-pressed=true]){background:#262a2d}
 .seg button[aria-pressed=true]{background:var(--text);color:#17191b;border-color:var(--text);font-weight:600}
-.items{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:3px;margin:0 -4px;padding:2px 4px}
+.items{flex:1;min-height:0;overflow:auto;scroll-padding:5px;display:flex;flex-direction:column;gap:3px;margin:0 -4px;padding:4px}
 .item{display:flex;align-items:center;gap:5px;border-radius:8px;padding:4px 5px 4px 4px;flex:none;border:1px solid transparent}
 .item:hover{background:#1f2325}
 .item.on{background:var(--tealsoft);border-color:#3d6a62}
@@ -147,13 +147,14 @@ input[type=color]{height:30px;width:100%;border:1px solid var(--edge);border-rad
 .fold .t{font-size:15px;font-weight:700;display:block}
 .fold .s{font-size:12px;font-weight:400;color:var(--mute);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fold>span{min-width:0}
+.fold:focus-visible,#grip:focus-visible{outline-offset:-2px}
 .fold svg{transition:transform .12s;color:var(--mute)}
 .open .fold svg{transform:rotate(90deg)}
 .pan.face .t{color:var(--teal)}.pan.body .t{color:var(--amber)}
 .onoff{height:28px;padding:0 12px;border-radius:14px;border:1px solid var(--edge);background:transparent;font-weight:700;flex:none}
 .pan.face .onoff[aria-checked=true]{background:var(--tealfill);color:#0b1d1a;border-color:var(--tealfill)}
 .pan.body .onoff[aria-checked=true]{background:var(--amberfill);color:#241700;border-color:var(--amberfill)}
-.pb{overflow-y:auto;padding:2px 14px 14px;display:flex;flex-direction:column;gap:8px;min-height:0}
+.pb{overflow-y:auto;scroll-padding:5px;padding:5px 14px 14px;display:flex;flex-direction:column;gap:8px;min-height:0}
 .pb>*{flex:none}
 .styles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
 .styles button{height:52px;border-radius:8px;border:1px solid var(--edge);background:var(--raise);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:0;font-size:12.5px}
@@ -218,7 +219,7 @@ input[type=color]{height:30px;width:100%;border:1px solid var(--edge);border-rad
 #knob::before{content:"";position:absolute;top:2px;left:-6px;width:14px;height:13px;background:#fff;border-radius:3px 3px 7px 7px}
 /* files */
 .strip{grid-area:strip;border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:10px 16px}
-.files{display:flex;gap:10px;overflow-x:auto;padding:3px;margin:-3px;min-width:0}
+.files{display:flex;gap:10px;overflow-x:auto;padding:4px;margin:-4px;min-width:0}
 .file{width:132px;height:88px;flex:none;border-radius:8px;border:2px solid transparent;background:var(--raise2);padding:0;overflow:hidden;position:relative;text-align:left;display:flex;flex-direction:column}
 .file[aria-current=true]{border-color:var(--text)}
 .file:hover:not([aria-current=true]){border-color:#5b6469}
@@ -257,6 +258,7 @@ dialog .c{padding:0 20px 18px;display:flex;flex-direction:column;gap:12px}
 /* only the picture */
 .full .app{grid-template-columns:0 minmax(0,1fr) 0;grid-template-areas:"stage stage stage" "stage stage stage" "time time time" "strip strip strip";grid-template-rows:0 minmax(0,1fr) auto 0}
 .full header,.full .found,.full .look,.full .strip,.full #try{display:none}
+.full #foldtl{visibility:hidden}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -514,7 +516,7 @@ const BOX={
   body:{full:{x:0,y:2.87,w:3.13,h:1.47,s:[[0,0,1,1]]},each:{x:0,y:2.87,w:3.13,h:1.47,s:[[0,0,.45,1],[.55,0,.45,1]]},small:{x:0,y:2.87,w:3.13,h:1.47,s:[[.09,.2,.25,.6],[.66,.2,.25,.6]]}}};
 const BASE={effect:'mosaic',area:'full',blocks:8,cell:'square',size:100,opacity:100,tilt:0,ox:0,oy:0,shape:'rect',color:'#101112',ink:'#ffffff',text:'CENSORED',emoji:'1f600',pic:0,blur:70,glitch:'safe',strength:60};
 const pictures=EMOJI,emojiImg={};
-for(const k in pictures){const im=new Image();im.onload=()=>{if(window.redraw)redraw()};im.src=pictures[k];emojiImg[k]=im}
+for(const k in pictures){const im=new Image();im.onload=()=>{if(window.redraw){redraw();files.forEach(laterThumb)}};im.src=pictures[k];emojiImg[k]=im}
 const PICS=['Sun','Flower','Hills','Star','Fish','Leaf'];
 function drawPic(c,n,s){ // simple drawings that stand in for "your own image"; s is the side
   c.save();c.translate(-s/2,-s/2);c.scale(s/40,s/40);c.beginPath();c.rect(0,0,40,40);c.clip();
@@ -595,7 +597,7 @@ const covers=(f,p)=>f.on[p.kind]?p.cov:[];
 const lookOf=(f,p)=>p.own||f.look[p.kind];
 function stateOf(f,p){ // covered | visible | part
   const c=covers(f,p);if(!c.length)return'visible';
-  return total(minus(p.seen,c))>.05?'part':'covered'}
+  return total(minus(p.seen,c))>.02?'part':'covered'}
 const WORD={covered:'Covered',visible:'Visible',part:'Partly'};
 const IC={covered:'hide',visible:'eye',part:'half'};
 
@@ -610,7 +612,7 @@ function before(label,tag='',list=[F()]){
 function goBack(from,to,word){
   const e=from.pop();if(!e){say('Nothing to '+word.toLowerCase()+'.');return}
   to.push({label:e.label,cur:e.cur,files:e.files.map(([id])=>[id,take(files.find(f=>f.id===id))])});
-  for(const[id,o]of e.files)Object.assign(files.find(f=>f.id===id),copy(o));
+  for(const[id,o]of e.files){const f=files.find(f=>f.id===id);Object.assign(f,copy(o));laterThumb(f)}
   lastTag='';S.key=null;S.part=null;if(S.check&&!findCheck())S.check=null;
   if(F().id!==e.cur)openFile(files.find(f=>f.id===e.cur));
   for(const id of[...S.sel])if(!get(id))S.sel.delete(id);
@@ -683,8 +685,11 @@ function laterThumb(f=F()){thumbs.add(f);if(!thumbTimer)thumbTimer=setTimeout(()
 /* ---------- messages ---------- */
 let sayT=0;function say(m){const e=$('toast');e.textContent=m;e.classList.add('on');$('note').style.visibility='hidden';clearTimeout(sayT);sayT=setTimeout(()=>{e.classList.remove('on');$('note').style.visibility=''},Math.max(2200,m.length*52))}
 const hush=()=>{clearTimeout(sayT);$('toast').classList.remove('on');$('note').style.visibility=''};
-/* keep the keyboard place when a part of the page is built again */
-function build(el,html){const a=document.activeElement,k=a&&el.contains(a)?a.dataset.k:null;el.innerHTML=html;if(k){const n=el.querySelector(`[data-k="${k}"]`);if(n)n.focus({preventScroll:true})}}
+/* keep the keyboard place, and what is half typed, when a part of the page is built again */
+let building=false;
+function build(el,html){const a=document.activeElement,k=a&&el.contains(a)?a.dataset.k:null,text=k&&a.matches('.txt,.val input')?[a.value,a.selectionStart,a.selectionEnd]:null,half=text&&a.matches('.val input')&&a.value!==a.getAttribute('aria-valuenow');
+  building=true;el.innerHTML=html;building=false;
+  if(k){const n=el.querySelector(`[data-k="${k}"]`);if(n){n.focus({preventScroll:true});if(text){if(half)n.value=text[0];n.setSelectionRange(text[1],text[2])}}}}
 
 /* the first click in a field chooses its whole text, so typing replaces it */
 function pickAll(n){let fresh=false;n.addEventListener('focus',()=>{fresh=true;n.select()});n.addEventListener('click',()=>{if(fresh&&n.selectionStart===n.selectionEnd)n.select();fresh=false})}
@@ -696,13 +701,13 @@ function wireNum(root,o,apply){
   const el=root.querySelector(`[data-num="${o.k}"]`);if(!el)return;const r=el.querySelector('input[type=range]'),n=el.querySelector('.val input'),box=el.querySelector('.val');let v=o.value;
   const show=()=>{r.value=v;r.style.setProperty('--p',(v-o.min)/(o.max-o.min)*100+'%');n.value=v;n.setAttribute('aria-valuenow',v)};
   const set=x=>{x=clamp(Math.round(x),o.min,o.max);if(x!==v){v=x;apply(v)}show()};
-  const typed=()=>{const x=parseFloat(n.value.replace(',','.').replace(/[^\d.\-]/g,''));if(isNaN(x)){show();return}
+  const typed=()=>{const raw=n.value.trim().replace(',','.').replace(/\s*[%°]$/,''),x=/^[+-]?(\d+\.?\d*|\.\d+)$/.test(raw)?+raw:NaN;if(isNaN(x)){show();if(raw)say(`Type a number from ${o.min} to ${o.max}.`);return}
     if(x>o.max||x<o.min){box.classList.add('limit');setTimeout(()=>box.classList.remove('limit'),1300);say(`${o.label} can be ${o.min} to ${o.max}${o.unit||''}. It is now ${clamp(x,o.min,o.max)}${o.unit||''}.`)}
     set(x)};
-  r.addEventListener('input',()=>{lastAt=performance.now();set(+r.value)});r.addEventListener('pointerup',()=>{lastTag=''});
+  r.addEventListener('input',()=>{if(dragging)lastAt=performance.now();set(+r.value)});r.addEventListener('pointerup',()=>{lastTag=''});
   r.addEventListener('keydown',e=>{if(e.shiftKey&&/^Arrow/.test(e.key)){e.preventDefault();set(v+(/Up|Right/.test(e.key)?1:-1)*o.big)}});
   pickAll(n);
-  n.addEventListener('blur',()=>{if(n.value!==String(v))typed()});
+  n.addEventListener('blur',()=>{if(!building&&n.value!==String(v))typed()});
   n.addEventListener('keydown',e=>{if(e.key==='Enter'){typed();n.select();if(o.k==='blocks')tried(2)}else if(e.key==='Escape'){e.stopPropagation();show();n.blur()}
     else if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();const x=parseFloat(n.value);set((isNaN(x)?v:x)+(e.key==='ArrowUp'?1:-1)*(e.shiftKey?o.big:1));n.select()}});
   box.addEventListener('pointerdown',e=>{if(e.target!==n){e.preventDefault();n.focus()}});
@@ -723,15 +728,16 @@ function select(id,o={}){ // o.add: Ctrl, o.range: Shift, o.go: show it in the v
   const ln=document.querySelector(`.lane[data-id="${id}"]`);if(ln&&F().video){const tl=$('tl'),y=ln.offsetTop;if(y<tl.scrollTop+22)tl.scrollTop=y-22;else if(y+ln.offsetHeight>tl.scrollTop+tl.clientHeight)tl.scrollTop=y+ln.offsetHeight-tl.clientHeight}}
 const shown=()=>people(F()).filter(p=>S.filter==='all'||p.kind===S.filter);
 const names=l=>l.length===1?l[0].name:l.length+' items';
+const isOff=(list,on)=>{const off=on&&list.find(p=>!F().on[p.kind]);if(off)say(`${off.kind==='face'?'Faces':'18+ body parts'} are turned off on the right. Turn them on first.`);return!!off};
 function setCover(list,on){
   list=list.filter(Boolean);if(!list.length){say('Choose a face or body part first.');return}
-  const off=list.find(p=>!F().on[p.kind]);if(on&&off){say(`${off.kind==='face'?'Faces':'18+ body parts'} are turned off on the right. Turn them on first.`);return}
+  if(isOff(list,on))return;
   before((on?'Cover ':'Leave visible ')+names(list));for(const p of list)p.cov=on?join(p.cov,p.seen):[];
   all();say(on?`${names(list)}: covered${F().video?' in the whole video':''}.`:`${names(list)}: visible${F().video?' in the whole video':''}.`)}
 /* C and V act on the smallest thing that is chosen */
 function act(on){
   const c=findCheck();if(c)return answer(c,on);
-  if(S.part){const p=get(S.part.id);if(!F().on[p.kind])return setCover([p],on);before(`${on?'Cover':'Leave visible'} a part of ${p.name}`);
+  if(S.part){const p=get(S.part.id);if(isOff([p],on))return;before(`${on?'Cover':'Leave visible'} a part of ${p.name}`);
     p.cov=on?join(p.cov,[[S.part.a,S.part.b]]):cut(p.cov,S.part.a,S.part.b);
     for(const k of p.checks)if(!k.done&&S.part.a<=k.a+.1&&S.part.b>=k.b-.1)k.done=true;
     all();say(`${p.name}: ${on?'covered':'visible'} from ${fmt(S.part.a)} to ${fmt(S.part.b)}.`);tried(5);return}
@@ -746,6 +752,7 @@ function nextCheck(){
   const l=openChecks();if(!l.length){say(F().status==='ready'?'Nothing left to check in this video.':'Nothing to check yet. The search is still running.');return}
   const cur=findCheck(),t=cur?cur.k.a:F().t;goCheck(l.find(c=>c.k.a>t+.001&&!(cur&&cur.k===c.k))||l[0]);tried(4)}
 function answer(c,on){
+  if(isOff([c.p],on))return;
   before(on===null?`Mark a moment of ${c.p.name} as checked`:`${on?'Cover':'Leave visible'} ${c.p.name} at ${fmt(c.k.a)}`);
   if(on!==null)c.p.cov=on?join(c.p.cov,[[c.k.a,c.k.b]]):cut(c.p.cov,c.k.a,c.k.b);
   c.k.done=true;S.check=null;all();const n=openChecks().length;
@@ -753,7 +760,7 @@ function answer(c,on){
 
 /* ---------- files, time, play ---------- */
 function openFile(f){
-  S.playing=false;S.cur=f;S.view={z:1,x:W/2,y:H/2};S.check=S.key=S.part=null;S.draw=null;S.filter='all';S.tz=1;S.sel.clear();S.first=null;
+  lastTag='';hover=null;hush();S.playing=false;S.cur=f;S.view={z:1,x:W/2,y:H/2};S.check=S.key=S.part=null;S.draw=null;S.filter='all';S.tz=1;S.sel.clear();S.first=null;
   const p=people(f).find(p=>p.kind==='face');if(p&&!f.video){S.sel.add(p.id);S.first=p.id}
   all();$('tl').scrollLeft=0;if(f.id==='party')say('A video opened. The lanes below show who is covered, and when.');}
 function seek(t,still){const f=F();if(!f.video)return;f.t=clamp(snapT(t),0,f.dur-1/FPS);if(!still)follow();clockUI();redraw()}
@@ -795,7 +802,7 @@ function timeUI(){
     let s='';for(const c of vis)s+=span('v',c[0],c[1],ic('eye')+'Visible');
     for(const c of C)s+=span('c',c[0],c[1],ic('hide')+STYLES[L.effect]);
     if(E<f.dur)s+=span('wait',E,f.dur,'Not searched yet');
-    if(f.on[p.kind])C.forEach((c,i)=>{for(const e of[0,1])s+=`<div class="hd" data-hd="${p.id},${covers(f,p).findIndex(q=>q[0]===c[0])},${e}" data-k="hd${p.id}-${i}-${e}" ${on?'tabindex="0"':''} role="slider" aria-label="${p.name}: ${e?'end':'start'} of a cover" aria-valuemin="0" aria-valuemax="${f.dur}" aria-valuenow="${c[e]}" aria-valuetext="${fmt(c[e])}" title="Drag to make this cover longer or shorter" style="left:${c[e]*k+(e?-5:5)}px"></div>`});
+    if(f.on[p.kind])C.forEach((c,i)=>{const at=covers(f,p).findIndex(q=>q[0]===c[0]);for(const e of covers(f,p)[at][1]>c[1]?[0]:[0,1])s+=`<div class="hd" data-hd="${p.id},${at},${e}" data-k="hd${p.id}-${i}-${e}" ${on?'tabindex="0"':''} role="slider" aria-label="${p.name}: ${e?'end':'start'} of a cover" aria-valuemin="0" aria-valuemax="${f.dur}" aria-valuenow="${c[e]}" aria-valuetext="${fmt(c[e])}" title="Drag to make this cover longer or shorter" style="left:${c[e]*k+(e?-5:5)}px"></div>`});
     for(const c of p.checks){if(c.b>E)continue;const m=(c.a+c.b)/2;if(c.done){s+=`<div class="ok" style="left:${m*k}px" title="Checked by you">${ic('ok')}</div>`;continue}
       const cw=(c.b-c.a)*k,isC=inside(covers(f,p),m),sel=S.check&&S.check.id===p.id&&S.check.k===c.id;
       s+=`<button class="ck${sel?' on':''}" data-ck="${p.id},${c.id}" data-k="ck${p.id}-${c.id}" style="left:${c.a*k}px;width:${Math.max(20,cw)}px;--st:${isC?(p.kind==='face'?'var(--tealspan)':'var(--amberspan)'):'transparent'}" aria-label="Check ${p.name} at ${fmt(c.a)}. ${c.why}" title="${c.why}">${ic('ask')}${cw>62?'check':''}</button>`}
@@ -820,7 +827,8 @@ function ctxUI(){
 function tip(x,y,s){let e=$('tltip');if(s==null){if(e)e.remove();return}if(!e){e=document.createElement('div');e.id='tltip';e.className='tip';$('time').append(e)}const b=$('time').getBoundingClientRect();e.textContent=s;e.style.left=clamp(x-b.left,30,b.width-30)+'px';e.style.top=y-b.top-6+'px'}
 function snapTo(p,t,skip){const pts=[F().t,0,F().dur,...p.seen.flat(),...p.checks.flatMap(k=>[k.a,k.b]),...p.cov.flat()].filter(x=>!skip||Math.abs(x-skip)>.0001);let best=null;for(const x of pts)if(Math.abs(x-t)*pps()<6&&(best===null||Math.abs(x-t)<Math.abs(best-t)))best=x;return clamp(snapT(best??t),0,Math.min(F().dur,edge(F())))}
 const tlTime=e=>{const b=$('tin').getBoundingClientRect();return clamp((e.clientX-b.left-headW())/pps(),0,F().dur)};
-function drag(e,move,up){const id=e.pointerId;const m=v=>{if(v.pointerId===id)move(v)},u=v=>{if(v.pointerId!==id)return;removeEventListener('pointermove',m);removeEventListener('pointerup',u);removeEventListener('pointercancel',u);up&&up(v)};addEventListener('pointermove',m);addEventListener('pointerup',u);addEventListener('pointercancel',u)}
+let dragOn=false; // keys wait while something is dragged
+function drag(e,move,up){const id=e.pointerId;dragOn=true;const m=v=>{if(v.pointerId!==id)return;if(v.buttons)move(v);else u(v)},u=v=>{if(v.pointerId!==id)return;dragOn=false;removeEventListener('pointermove',m);removeEventListener('pointerup',u);removeEventListener('pointercancel',u);up&&up(v)};addEventListener('pointermove',m);addEventListener('pointerup',u);addEventListener('pointercancel',u)}
 function edgeScroll(e){const tl=$('tl'),b=tl.getBoundingClientRect();if(S.tz<=1)return;if(e.clientX>b.right-24)tl.scrollLeft+=14;else if(e.clientX<b.left+headW()+24)tl.scrollLeft-=14}
 function moveEdge(p,start,i,e,t){ // work from the covers as they were when the drag began
   const c=copy(start),r=c[i],prev=c[i-1],next=c[i+1];r[e]=e?clamp(t,r[0]+.2,next?next[0]:edge(F())):clamp(t,prev?prev[1]:0,r[1]-.2);p.cov=tidy(c);return r[e]}
@@ -880,8 +888,9 @@ function target(kind){const p=prime();return S.scope==='one'&&p&&p.kind===kind?p
 function setLook(kind,key,v,name){
   const f=F(),p=target(kind),who=p?p.name:kind==='face'?'all faces':'all body parts';before(`${name} for ${who}`,'look'+kind+key+(p?p.id:''));
   const val=typeof v==='object'?v:{[key]:v};
-  if(p){if(!p.own)p.own={...f.look[kind]};Object.assign(p.own,val)}else{Object.assign(f.look[kind],val);for(const q of f.people)if(q.kind===kind&&q.own)Object.assign(q.own,val)}
+  if(p){if(!p.own){p.own={...f.look[kind]};if(key!=='color')panelsSoon()}Object.assign(p.own,val)}else{Object.assign(f.look[kind],val);for(const q of f.people)if(q.kind===kind&&q.own)Object.assign(q.own,val)}
   privacyUI();redraw();laterThumb()}
+const panelsSoon=()=>setTimeout(()=>dragging?addEventListener('pointerup',panelsSoon,{once:true}):panelsUI()); // not under the mouse
 const MORE=(L)=>[{k:'tilt',label:'Tilt',min:-180,max:180,big:15,unit:'°'},{k:'ox',label:'Left, right',min:-100,max:100,big:10,unit:'%',tip:'Move the cover sideways'},{k:'oy',label:'Up, down',min:-100,max:100,big:10,unit:'%',tip:'Move the cover up or down'}];
 function panelsUI(){
   {const p=prime(),k=F().id+'/'+(p?p.id:'')+(p&&p.own?'+':'');if(k!==S.was){S.was=k;S.scope=p&&p.own?'one':S.want||'all'}} // someone with their own look: show that look
@@ -936,8 +945,8 @@ function privacyUI(){
   const f=F(),l=people(f),vis=l.filter(p=>stateOf(f,p)==='visible'),part=l.filter(p=>stateOf(f,p)==='part');
   const count=(a,w)=>{const x=a.filter(p=>p.kind==='face').length,y=a.length-x,t=[];if(x)t.push(x===1?'One face':x+' faces');if(y)t.push(y===1?(x?'one':'One')+' body part':y+' body parts');return`${t.join(' and ')} ${a.length===1?'is':'are'} ${w}`};
   const s=!l.length?'':vis.length?count(vis,'visible')+'.':part.length?count(part,'only partly covered')+'.':f.status==='searching'?'All found so far are covered.':'All that was found is covered.';
-  const used=l.filter(p=>stateOf(f,p)!=='visible'&&p.kind==='face').map(p=>lookOf(f,p));
-  const weak=used.some(L=>L.opacity<90||L.area!=='full'),soft=used.some(L=>['mosaic','blur'].includes(L.effect)||(L.effect==='glitch'&&L.glitch==='real'));
+  const some=l.filter(p=>stateOf(f,p)!=='visible'),used=some.filter(p=>p.kind==='face').map(p=>lookOf(f,p));
+  const weak=used.some(L=>L.area!=='full'||Math.abs(L.ox)>15||Math.abs(L.oy)>15)||some.some(p=>lookOf(f,p).opacity<90||lookOf(f,p).size<80),soft=used.some(L=>['mosaic','blur'].includes(L.effect)||(L.effect==='glitch'&&L.glitch==='real'));
   const n=openChecks(f).length;
   $('privacy').innerHTML=`<b>${s}${n?` ${n===1?'One moment':n+' moments'} to check.`:''}</b> <span class="mute">${weak?'Some covers are small or see-through, so people may still be recognised.':soft?'Mosaic and blur hide people from people, not from software.':used.length?'These covers replace the face fully.':''}</span>`}
 $('panels').addEventListener('click',e=>{const q=s=>e.target.closest(s);let b;
@@ -949,18 +958,18 @@ $('panels').addEventListener('click',e=>{const q=s=>e.target.closest(s);let b;
   else if(b=q('[data-pic]')){setLook(S.open,'pic',+b.dataset.pic,'Image');panelsUI()}
   else if(q('#ownpic'))say('In the real app you choose an image from your computer here.');
   else if(q('#more')){S.more=!S.more;panelsUI()}
-  else if(q('#same')){const p=prime();before('Same look for '+p.name);p.own=null;all()}
+  else if(q('#same')){const p=prime();before('Same look for '+p.name);p.own=null;S.want='all';all()}
   else if(q('#reset')){const p=prime();before('Put back the cover of '+p.name);p.keys=[];S.key=null;all()}
   else if(q('#kill'))removeDrawn();
   else if(q('#again'))searchAgain()});
-$('panels').addEventListener('change',e=>{const t=e.target;if(t.dataset.set){setLook(S.open,t.dataset.set,t.value,{area:'What it covers',cell:'Block shape',shape:'Shape',glitch:'Glitch type'}[t.dataset.set]);lastTag='';panelsUI()}
+$('panels').addEventListener('change',e=>{const t=e.target;if(t.dataset.set){setLook(S.open,t.dataset.set,t.value,{area:'What it covers',cell:'Block shape',shape:'Shape',glitch:'Glitch type'}[t.dataset.set]);lastTag='';panelsUI()}if(t.id==='bcol')panelsUI();if(byMouse&&t.tagName==='SELECT')setTimeout(()=>document.activeElement.blur()); // so that shortcuts work again
   if(t.id==='mod'){S.model=t.value;panelsUI();say('This counts for the next search.')}if(t.id==='mod2'){S.part18=t.value;panelsUI();say('This counts for the next search.')}});
 $('panels').addEventListener('input',e=>{if(e.target.id==='btext')setLook(S.open,'text',e.target.value,'Text');if(e.target.id==='bcol')setLook(S.open,'color',e.target.value,'Colour')});
 /* the wheel only scrolls here, it never changes a setting */
 for(const id of['panels','sens','bar'])$(id).addEventListener('wheel',e=>{if(e.target.closest('input,select')){e.preventDefault();const p=e.target.closest('.pb');if(p)p.scrollTop+=e.deltaY}},{passive:false});
 $('useall').onclick=()=>{const o=files.filter(f=>f!==F());before('Use this look for all files','',o);for(const f of o){f.look=copy(F().look);f.on={...F().on};for(const p of f.people)p.own=null;laterThumb(f)}all();say(`The other ${o.length} files now have this look.`)};
 $('modelb').onclick=()=>{S.open='search';panelsUI()};
-function sensUI(){const o={k:'sens',label:'Finds more or fewer',min:20,max:80,big:10,unit:'%',value:F().sens,tip:'Higher finds more, but may cover things that are not faces'};build($('sens'),numRow(o).replace(/^<div[^>]*>/,'').replace(/<\/div>$/,''));$('sens').dataset.num='sens';wireNum($('sens').parentNode,o,v=>{before('Finds more or fewer','sens');const n=people(F()).length;F().sens=v;for(const id of[...S.sel])if(!people(F()).some(p=>p.id===id))S.sel.delete(id);listUI();timeUI();privacyUI();redraw();laterThumb();const m=people(F()).length;if(m>n)say(`${m-n} more found. Is it really a face?`)})}
+function sensUI(){const o={k:'sens',label:'Finds more or fewer',min:20,max:80,big:10,unit:'%',value:F().sens,tip:'Higher finds more, but may cover things that are not faces'};build($('sens'),numRow(o).replace(/^<div[^>]*>/,'').replace(/<\/div>$/,''));$('sens').dataset.num='sens';wireNum($('sens').parentNode,o,v=>{before('Finds more or fewer','sens');const n=people(F()).length;F().sens=v;for(const id of[...S.sel])if(!people(F()).some(p=>p.id===id))S.sel.delete(id);listUI();timeUI();panelsUI();redraw();laterThumb();const m=people(F()).length;if(m>n)say(`${m-n} more found. Is it really a face?`)})}
 
 /* ---------- files at the bottom ---------- */
 function stripUI(){
@@ -975,7 +984,7 @@ setInterval(()=>{for(const f of files){if(f.status!=='searching')continue;const 
   const b=document.querySelector(`.file[data-f=${f.id}]`);if(b){if(end){stripUI()}else{b.querySelector('.stt').textContent=Math.floor(f.done*100)+'%';b.querySelector('.pg').style.width=f.done*100+'%'}}
   if(f===F()){if(end||people(f).length!==had||!dragging){timeUI();listUI();if(end)panelsUI()}busyUI();redraw()}
   if(end)say(`${f.name} is ready.`)}},600);
-let dragging=false;addEventListener('pointerdown',()=>dragging=true,true);for(const n of['pointerup','pointercancel','blur'])addEventListener(n,()=>dragging=false,true);
+let dragging=false,byMouse=false;addEventListener('pointerdown',()=>dragging=byMouse=true,true);addEventListener('keydown',()=>byMouse=false,true);for(const n of['pointerup','pointercancel','blur'])addEventListener(n,()=>dragging=false,true);
 function busyUI(){const f=F(),b=$('busy');b.hidden=f.status!=='searching'||!!S.draw;if(!b.hidden)b.textContent=f.again?`Searching again, ${Math.floor(f.done*100)}%`:f.t>edge(f)?`This part is not searched yet, ${Math.floor(f.done*100)}%`:`Still searching, ${Math.floor(f.done*100)}%`}
 
 /* ---------- the bar under the picture ---------- */
@@ -1003,7 +1012,7 @@ let lastPic={at:0,id:null};
 cv.addEventListener('pointerdown',e=>{
   if(e.button>1)return;e.preventDefault();if(document.activeElement&&document.activeElement!==document.body)document.activeElement.blur();
   const[x,y]=spot(e),w=toWorld(x,y),f=F(),t=f.video?f.t:0;
-  if(S.draw){S.draw.a=S.draw.b={x:clamp(w.x,0,W),y:clamp(w.y,0,H)};drag(e,v=>{const q=toWorld(...spot(v));S.draw.b={x:clamp(q.x,0,W),y:clamp(q.y,0,H)};redraw()},endDraw);return}
+  if(S.draw){S.playing=false;playUI();S.draw.a=S.draw.b={x:clamp(w.x,0,W),y:clamp(w.y,0,H)};drag(e,v=>{if(!S.draw)return;const q=toWorld(...spot(v));S.draw.b={x:clamp(q.x,0,W),y:clamp(q.y,0,H)};redraw()},endDraw);return}
   if(e.button===0){
     const hh=hitHandle(x,y),hc=hh||(S.before?null:hitCover(x,y));const now=performance.now();
     if(hc){if(S.playing){S.playing=false;playUI()}
@@ -1013,7 +1022,8 @@ cv.addEventListener('pointerdown',e=>{
       if(!covered(f,p,t)){flip();return}
       const mode=hh?hh.h:{k:'move'},n0={...nudge(p,t)},fr=frame(f,p,t);let moved=false;
       drag(e,v=>{const q=spot(v);if(!moved){if(Math.hypot(q[0]-x,q[1]-y)<4)return;moved=true;before(`${{move:'Move',size:'Resize',turn:'Turn'}[mode.k]} the cover of ${p.name}`)}
-        const m=toWorld(...q),n={...n0};
+        const m=toWorld(...q),n={...n0};if(mode.k==='move'){m.x=clamp(m.x,0,W);m.y=clamp(m.y,0,H)} // it can always be picked up again
+       
         if(mode.k==='move'){const dx=m.x-w.x,dy=m.y-w.y;n.dx+=(dx*Math.cos(fr.ht)+dy*Math.sin(fr.ht))/(2*fr.r);n.dy+=(-dx*Math.sin(fr.ht)+dy*Math.cos(fr.ht))/(2*fr.r)}
         else if(mode.k==='turn'){let a=Math.atan2(m.y-fr.y,m.x-fr.x)+(mode.flip?-1:1)*Math.PI/2-fr.a;a=Math.atan2(Math.sin(a),Math.cos(a));let z=fr.a+a;if(v.shiftKey)z=Math.round(z/(Math.PI/12))*Math.PI/12;n.turn+=z-fr.a}
         else{const dx=m.x-fr.x,dy=m.y-fr.y,u=Math.abs(dx*Math.cos(fr.a)+dy*Math.sin(fr.a)),k=Math.abs(-dx*Math.sin(fr.a)+dy*Math.cos(fr.a));if(mode.sx)n.sx=clamp(n0.sx*Math.max(u*2,8)/fr.w,.1,10);if(mode.sy)n.sy=clamp(n0.sy*Math.max(k*2,8)/fr.h,.1,10)}
@@ -1039,10 +1049,10 @@ function endDraw(){
   const t=f.video?f.t:0,x=(x0+x1)/2,y=(y0+y1)/2,w=x1-x0,h=y1-y0,id=f.next++,face=d.kind==='face';
   const near=face&&Object.keys(SCENES[f.scene].cast).find(k=>{const q=SCENES[f.scene].cast[k].at(t);return SCENES[f.scene].cast[k].who&&k!=='statue'&&Math.hypot(q.x-x,q.y-y)<Math.max(q.r*1.3,w*.5)});
   const p=person(id,face?'Face '+f.nextFace++:'Drawn part',d.kind,near,{drawn:1});
-  if(near){let a=t,b=t;if(f.video){while(a>0&&t-a<10&&seenIn(f.scene,near,a-.04))a-=.04;while(b<f.dur&&b-t<10&&seenIn(f.scene,near,b+.04))b+=.04;p.seen=tidy([[a,b]])}p.cov=copy(p.seen)}
+  if(near){let a=t,b=t;if(f.video){while(a>0&&t-a<10&&seenIn(f.scene,near,a-.04))a-=.04;while(b<f.dur&&b-t<10&&seenIn(f.scene,near,b+.04))b+=.04;p.seen=tidy([[Math.max(0,a),Math.min(f.dur,b)]])}p.cov=copy(p.seen)}
   else{p.fix={x,y:face?y:y-BOX.body.full.y*w/BOX.body.full.w,r:face?w/2.5:w/BOX.body.full.w};if(f.video)p.seen=tidy([[Math.max(0,t-10),Math.min(f.dur,t+10)]]);p.cov=copy(p.seen)}
   const q=frame(f,p,t,{...BASE});const r2=2*q.r,cs=Math.cos(q.ht),sn=Math.sin(q.ht);p.adj={dx:((x-q.x)*cs+(y-q.y)*sn)/r2,dy:(-(x-q.x)*sn+(y-q.y)*cs)/r2,sx:w/q.w,sy:h/q.h,turn:0};
-  f.people.push(p);S.draw=null;drawUI();cv.style.cursor='';S.filter='all';select(id);busyUI();say(`${p.name} added and covered${f.video?` from ${fmt(p.seen[0][0])} to ${fmt(p.seen[0][1])}`:''}.`);tried(6)}
+  f.people.push(p);S.draw=null;drawUI();cv.style.cursor='';S.filter='all';select(id);busyUI();say(!f.on[p.kind]?`${p.name} added, but not covered: ${face?'Faces are':'18+ body parts are'} turned off on the right.`:`${p.name} added and covered${f.video?` from ${fmt(p.seen[0][0])} to ${fmt(p.seen[0][1])}`:''}.`);tried(6)}
 function removeDrawn(){const p=prime();if(!p||!p.drawn)return false;before('Remove '+p.name);F().people=F().people.filter(q=>q!==p);S.sel.clear();S.first=null;all();say(p.name+' is removed.');return true}
 
 /* ---------- try this ---------- */
@@ -1062,7 +1072,7 @@ function exportUI(step='ask',done=0,name=''){
     ${X.all?`<div class="row"><label for="xz">Save as</label><select id="xz" data-k="xz">${opt(['Separate files','One ZIP file'],X.zip?'One ZIP file':'Separate files')}</select></div>`:''}
     ${hasV?`<div class="row"><label for="xv">Video</label><select id="xv" data-k="xv">${opt(['MP4','MOV','GIF, no sound'],X.video)}</select></div><div class="row"><label for="xq">Quality</label><select id="xq" data-k="xq">${opt(['1080p','720p','480p','360p'],X.q)}</select></div>`:''}
     ${hasP?`<div class="row"><label for="xp">Photo</label><select id="xp" data-k="xp">${opt(['PNG','JPEG'],X.photo)}</select></div>`:''}
-    <p class="hint">${l.some(f=>f.status!=='ready')?'street.mov is still being searched. It is exported when the search is done. ':''}The original files are not changed. Location, device and dates are left out.</p>
+    <p class="hint">${l.filter(f=>f.status!=='ready').map(f=>`${f.name} is still being searched. It is exported when the search is done. `).join('')}The original files are not changed. Location, device and dates are left out.</p>
     <button class="b go" data-x="go" data-k="xgo">Export${X.all?' '+files.length+' files':''}</button><p class="hint" style="text-align:center">Mockup: this only shows how it looks. No file is saved.</p></div>`);
   else if(step==='run')build(d,top('Exporting')+`<div class="c"><p>${name}</p><div class="prog" role="progressbar" aria-label="Export" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(done*100)}"><div style="width:${done*100}%"></div></div><p class="mute tn">${Math.round(done*100)}%</p><button class="b" data-x="stop" data-k="xs">Stop</button></div>`);
   else build(d,top(step==='done'?'Done':'Stopped')+`<div class="c"><p>${step==='done'?`In the real app, ${l.length===1?'the new file is':'the new files are'} now in your folder. <b>This is a mockup, so nothing was saved.</b>`:'The export was stopped. Nothing was saved.'}</p>${step==='done'?'<p class="mute">Watch each new file before you share it. No search finds every face.</p>':''}<button class="b go" data-x="close" data-k="xc">Close</button></div>`)}
@@ -1082,12 +1092,13 @@ const SHEET=[['Cover',[['C','Cover what is chosen'],['V','Leave it visible'],['D
  ['Everything',[[CT+'+Z','Undo'],[CT+'+Shift+Z','Redo'],[CT+'+E','Export'],['?','This list']]]];
 $('keys').innerHTML=`<div class="top"><h2 id="kt">Keyboard shortcuts</h2><button class="b small sq ghost" id="kx" aria-label="Close" title="Close (Esc)">${ic('x')}</button></div><div class="c"><p class="mute">They do nothing while you type in a field.</p><div class="keys">${SHEET.map(([t,l])=>`<section><h3>${t}</h3><dl>${l.map(([k,d])=>`<dt>${k.split(' / ').map(x=>`<kbd>${x}</kbd>`).join(' ')}</dt><dd>${d}</dd>`).join('')}</dl></section>`).join('')}</div></div>`;
 $('kx').onclick=()=>$('keys').close();$('keys').onclick=e=>{if(e.target===$('keys'))$('keys').close()};$('keysb').onclick=()=>openD($('keys'));
-function markPart(end){const p=prime(),f=F();if(!f.video)return;if(!p){say('Choose a lane first.');return}const t=f.t,o=S.part&&S.part.id===p.id?S.part:{a:0,b:edge(f)};const a=end?o.a:t,b=end?t+1/FPS:Math.max(o.b,t+.2);S.check=S.key=null;S.part={id:p.id,a:Math.min(a,b),b:Math.max(a,b)};timeUI()}
+function markPart(end){const p=prime(),f=F();if(!f.video)return;if(!p){say('Choose a lane first.');return}if(f.t>=edge(f)){say('This part is not searched yet.');return}const t=f.t,o=S.part&&S.part.id===p.id?S.part:{a:0,b:edge(f)};const a=end?o.a:t,b=end?Math.min(t+1/FPS,edge(f)):Math.max(o.b,Math.min(t+.2,edge(f)));S.check=S.key=null;S.part={id:p.id,a:Math.min(a,b),b:Math.max(a,b)};timeUI()}
 addEventListener('keydown',e=>{
   if($('export').open||$('keys').open)return;
   const t=e.target,tag=t.tagName,typing=(tag==='INPUT'&&t.type!=='range')||tag==='SELECT'||tag==='TEXTAREA',k=e.key,ctrl=e.ctrlKey||e.metaKey;
-  if(ctrl&&k.toLowerCase()==='e'){e.preventDefault();openExport();return}
-  if(typing)return;
+  if(ctrl&&k.toLowerCase()==='e'){e.preventDefault();if(!dragOn)openExport();return}
+  if(typing){if(k==='Escape')t.blur();return}
+  if(dragOn){e.preventDefault();if(k==='Escape'&&S.draw)setDraw(false);return}
   const go=f=>{e.preventDefault();f()};
   if(ctrl){const q=k.toLowerCase();if(q==='z')go(e.shiftKey?redo:undo);else if(q==='y')go(redo);else if(q==='a')go(()=>{const l=shown();S.sel=new Set(l.map(p=>p.id));S.first=l.length?l[0].id:null;S.part=S.key=S.check=null;all()});return}
   if(e.altKey)return;
