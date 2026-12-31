@@ -95,6 +95,8 @@ class Layer:
     image_path: str = ""
     # Blur
     blur: int = 70
+    # A look for this person only. It replaces the general look for them.
+    person: int | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -107,6 +109,12 @@ class Layer:
             kind = {"int": int, "str": str}.get(known.get(key))
             if kind and isinstance(value, kind) and not isinstance(value, bool):
                 clean[key] = value
+        person = data.get("person")
+        if person is not None:
+            # Dropping a bad number would turn this into a look for everyone.
+            if not isinstance(person, int) or isinstance(person, bool) or person < 0:
+                raise ValueError("Unknown person in preset")
+            clean["person"] = person
         layer = cls(**clean)
         if layer.region not in REGIONS or layer.effect not in EFFECTS or layer.chest not in CHEST_STYLES:
             raise ValueError("Unknown region or effect in preset")
@@ -153,8 +161,8 @@ def face_angle(face: Face) -> float:
     return _line_angle(face.points[0], face.points[1]) if points_reliable(face) else face.turn
 
 
-def layer_covers(layer: Layer, face: Face) -> bool:
-    """Does this layer apply to this face or body part?"""
+def _made_for(layer: Layer, face: Face) -> bool:
+    """Is this layer meant for this kind of thing, whoever it is?"""
     if face.kind == "face":
         return layer.region in FACE_REGIONS
     if layer.region not in BODY_REGIONS:
@@ -165,9 +173,65 @@ def layer_covers(layer: Layer, face: Face) -> bool:
     )
 
 
+def layer_covers(layer: Layer, face: Face, layers: list[Layer] | None = None) -> bool:
+    """Does this layer apply to this face or body part?
+
+    Give the whole look as `layers` too. Without it nobody can tell whether the
+    person has a look of their own, which replaces the general one.
+    """
+    if not _made_for(layer, face):
+        return False
+    if layer.person is not None:
+        return layer.person == face.person
+    return not any(own.person is not None and own.person == face.person and _made_for(own, face)
+                   for own in layers or ())
+
+
+def layers_for(layers: list[Layer], face: Face) -> list[Layer]:
+    """The layers that really cover this face: their own, or else the general ones."""
+    return [layer for layer in layers if layer_covers(layer, face, layers)]
+
+
+def person_layer(layers: list[Layer], face: Face) -> Layer | None:
+    """The layer that applies to this face. The first one, if they are stacked."""
+    return next(iter(layers_for(layers, face)), None)
+
+
 def is_covered(face: Face, layers: list[Layer]) -> bool:
     """Is this really hidden by this look? Used for all counts and warnings."""
-    return face.enabled and any(layer.opacity > 0 and layer_covers(layer, face) for layer in layers)
+    return face.enabled and any(layer.opacity > 0 for layer in layers_for(layers, face))
+
+
+def general_layers(layers: list[Layer]) -> list[Layer]:
+    """The look without the parts for single people, for other files and presets."""
+    return [layer for layer in layers if layer.person is None]
+
+
+def drop_looks(layers: list[Layer], person: int) -> list[Layer]:
+    """After a person was removed."""
+    return [layer for layer in layers if layer.person != person]
+
+
+def join_looks(layers: list[Layer], a: int, b: int) -> list[Layer]:
+    """After `Analysis.join_people(a, b)`. The lower number keeps its own look,
+    or gets the other one's if it had none."""
+    keep, gone = min(a, b), max(a, b)
+    if any(layer.person == keep for layer in layers):
+        return drop_looks(layers, gone)
+    return [replace(layer, person=keep) if layer.person == gone else layer for layer in layers]
+
+
+def renumber_looks(layers: list[Layer], numbers: dict[int, int], kind: str) -> list[Layer]:
+    """After a new search for "face" or "body", see `Analysis.renumbered`.
+    Looks of people who were not found again are dropped, so nobody else gets them."""
+    regions = FACE_REGIONS if kind == "face" else BODY_REGIONS
+    result = []
+    for layer in layers:
+        if layer.person is None or layer.region not in regions:
+            result.append(layer)
+        elif layer.person in numbers:
+            result.append(replace(layer, person=numbers[layer.person]))
+    return result
 
 
 def wants_faces(layers: list[Layer]) -> bool:
@@ -186,19 +250,22 @@ def split_layers(layers: list[Layer]) -> list[Layer]:
     ]
 
 
-def layer_areas(faces: list[Face], layer: Layer) -> list[tuple[Face, list[Area]]]:
-    """Where a layer draws, for every face or part it covers."""
-    covered = [face for face in faces if face.enabled and layer_covers(layer, face)]
+def layer_areas(
+    faces: list[Face], layer: Layer, layers: list[Layer] | None = None
+) -> list[tuple[Face, list[Area]]]:
+    """Where a layer draws, for every face or part it covers. `layers` is the
+    whole look, see `layer_covers`."""
+    covered = [face for face in faces if face.enabled and layer_covers(layer, face, layers)]
     mates: dict[int, Face | None] = {}
     if layer.chest != "each":
-        for left, right in pair_chests([f for f in faces if layer_covers(layer, f)]):
+        for left, right in pair_chests([f for f in faces if _made_for(layer, f)]):
             mates[id(left)] = right
             if right:
                 mates[id(right)] = left
     result = []
     for face in covered:
         mate = mates.get(id(face))
-        both = mate is not None and mate.enabled
+        both = mate is not None and mate.enabled and layer_covers(layer, mate, layers)
         if layer.chest == "bar" and both and face.person > mate.person:
             continue  # the other side draws the box over both
         alone = face.kind in CHESTS and mate is None
@@ -590,8 +657,9 @@ def apply_layers(
 ) -> np.ndarray:
     """Return a censored copy of a BGR frame."""
     out = frame.copy()
-    for layer in split_layers(layers):
-        for index, (face, areas) in enumerate(layer_areas(faces, layer)):
+    layers = split_layers(layers)
+    for layer in layers:
+        for index, (face, areas) in enumerate(layer_areas(faces, layer, layers)):
             who = face.person if face.person >= 0 else index
             for area in areas:
                 _draw(out, area, layer, min(face.box_w, face.box_h), who, time)
@@ -661,5 +729,9 @@ def layer_privacy(layer: Layer) -> int:
 
 
 def privacy_level(layers: list[Layer]) -> int:
-    """The strongest layer decides, because layers are stacked."""
-    return max((layer_privacy(layer) for layer in layers), default=NONE)
+    """The strongest layer decides, because layers are stacked. If some people
+    have a face look of their own, the weakest covered person decides."""
+    own = {layer.person for layer in layers if layer.region in FACE_REGIONS} | {None}
+    return min(
+        max((layer_privacy(layer) for layer in layers if layer.person == person), default=NONE) for person in own
+    )
