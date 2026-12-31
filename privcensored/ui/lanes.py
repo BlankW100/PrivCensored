@@ -91,11 +91,18 @@ class Lanes(QAbstractScrollArea):
 
     def show_lanes(self, lanes: list[Lane], message: str = "") -> None:
         self.lanes, self.message = lanes, message
+        if self._drag:  # a search can end meanwhile, which makes new lanes
+            who = self._drag.lane.card.person
+            self._drag.lane = next((lane for lane in lanes if lane.card.person == who), None)
+            if not self._drag.lane:
+                self._drag, self.held = None, False
         self._measure()
 
     def mark(self, part: tuple[int, float, float] | None, key: tuple[int, float] | None) -> None:
         """Show this part or this diamond as chosen."""
-        self.part, self.key = part, key
+        if not (self._drag and self._drag.moved):  # else the mouse is choosing one
+            self.part = part
+        self.key = key
         self.viewport().update()
 
     def choose(self, people) -> None:

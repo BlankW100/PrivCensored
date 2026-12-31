@@ -113,7 +113,9 @@ class Searches:
             file.round += 1
         else:
             self._stop_searches(file.path)
-            file.outdated = file.analysis or file.outdated
+            if file.analysis:  # one kind may still wait for its new search, then its older choices count
+                drawn = {"face" if p.kind == "face" else "body" for p in file.analysis.people}
+                file.outdated = {**file.outdated, **dict.fromkeys(file.analysis.searched | drawn, file.analysis)}
             file.analysis = None
         self._show_status(file)
 
@@ -228,11 +230,9 @@ class Searches:
         file = self._file_for(path)
         if not file or (file.analysis and kind in file.analysis.searched):
             return
-        file.analysis = join(file.analysis, found, kind, file.outdated)
+        file.analysis = join(file.analysis, found, kind, file.outdated.pop(kind, None))
         for layers in (file.layers, *(step.layers for step in file.undo + file.redo)):
             layers[:] = renumber_looks(layers, file.analysis.renumbered, kind)
-        if not file.missing:
-            file.outdated = None
         self._show_status(file)
         if file is self.file:
             if self.player:

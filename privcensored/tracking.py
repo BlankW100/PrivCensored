@@ -697,7 +697,9 @@ class Analysis:
             for i in range(a, b) if i < len(self.times)
         }
         if faces:
-            self.renumbered[person.number] = self.add_drawn(faces, person.thumb).number
+            number = self.renumbered[person.number] = self.add_drawn(faces, person.thumb).number
+            if person.number in old.adjust:
+                self.adjust = {**self.adjust, number: old.adjust[person.number]}
 
     def _same_person(self, person: Person) -> Person | None:
         """Only when it is clearly the same person all the way through."""

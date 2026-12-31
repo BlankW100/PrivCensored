@@ -758,6 +758,8 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         self._faces_changed()
 
     def _nudge(self, person: int, region: str, nudge: Nudge) -> None:
+        if not self._knows(person):
+            return  # removed while the mouse was still held
         if self.reader:
             self.file.analysis.set_nudge(person, region, self.time, nudge)
             self.faces = self.file.analysis.faces_at(self.time)

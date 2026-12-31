@@ -96,7 +96,7 @@ class MediaFile:
     faces: list[Face] = field(default_factory=list)  # photos
     done: frozenset[str] = frozenset()  # photos: searched for "face", "body"
     analysis: Analysis | None = None  # videos, once searched
-    outdated: Analysis | None = None  # choices to carry into the next search
+    outdated: dict[str, Analysis] = field(default_factory=dict)  # kind -> choices to carry into the next search
     problems: dict[str, str] = field(default_factory=dict)  # kind -> why the search failed
     thumbs: dict[int, object] = field(default_factory=dict)  # photos: person -> small picture
     undo: list[Step] = field(default_factory=list)
@@ -155,7 +155,8 @@ class MediaFile:
             return False
         other.append(self.now())
         step = source.pop()
-        self.layers[:] = copy_look(step.layers)
+        if self.layers != step.layers:  # else the panel goes on with the layers it shows
+            self.layers[:] = copy_look(step.layers)
         if step.choices is not None:
             if self.photo:
                 self.faces = step.choices

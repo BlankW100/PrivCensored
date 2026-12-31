@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PySide6.QtCore import Signal
@@ -26,6 +26,7 @@ class Saved:
     done: frozenset
     analysis: str | None = None  # name of the vault file with the search results
     choices: Choices | None = None  # videos: see `choices_of`
+    outdated: dict[str, tuple[str, Choices]] = field(default_factory=dict)  # the same, see `MediaFile.outdated`
 
 
 def stamp_of(path: Path) -> tuple[int, int]:

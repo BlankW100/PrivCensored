@@ -25,7 +25,7 @@ class Job:
     missing: tuple[str, ...]  # what still has to be searched: "face", "body"
     faces: list[Face]  # photos: what was found so far
     analysis: Analysis | None = None  # videos already searched
-    earlier: Analysis | None = None  # choices to carry into a new search
+    earlier: dict[str, Analysis] = field(default_factory=dict)  # kind -> choices to carry into a new search
     searchers: dict[str, AnalysisWorker] = field(default_factory=dict)  # running searches
     setup: SearchSetup = SearchSetup()
 
@@ -130,6 +130,6 @@ class ExportWorker(QThread):
             )
             self.searched.emit(job.source, kind, found)
         # The window adds the same results itself, so work on a copy here.
-        result = join(current and replace(current), found, kind, job.earlier)
+        result = join(current and replace(current), found, kind, job.earlier.get(kind))
         job.layers = renumber_looks(job.layers, result.renumbered, kind)
         return result

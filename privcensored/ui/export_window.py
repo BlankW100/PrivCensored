@@ -197,7 +197,7 @@ class Exporting:
         jobs = [
             Job(
                 f.path, copy_look(f.layers), f.threshold, self.export_window.suffix(f), f.missing, f.faces,
-                f.analysis and replace(f.analysis), f.outdated,
+                f.analysis and replace(f.analysis), dict(f.outdated),
                 {kind: self.searchers[f.path, kind] for kind in f.missing if (f.path, kind) in self.searchers},
                 self.options.setup(),
             )
