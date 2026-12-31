@@ -73,7 +73,7 @@ class Options(QDialog):
         box.addWidget(self.test_text)
         box.addWidget(self._hint(
             "New choices are used for files searched from now on. For a file that is already done,\n"
-            "press \"Search again\" on the main window."
+            "press \"Search this file again\" under Search and speed."
         ))
         done = QPushButton("Done", objectName="primary")
         done.setDefault(True)

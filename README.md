@@ -65,16 +65,18 @@ that `start.py` uses.
   default; covered body parts are ignored.
   Chests can get one box over both breasts, a box on each, or small nipple covers.
 - Follows each person through a video, and lets you leave chosen people visible.
-- Gives every file its own look. One button copies a look to all files.
+- Gives every file its own look, and single people a look of their own. One button copies a look
+  to all files.
 - Searches for faces and for 18+ parts separately. Turn on only what you need with the
-  two large buttons at the top right, and only that
-  search runs.
+  On/Off switches on the right, and only that search runs.
 - Keeps searching at full speed while minimised, and keeps the PC awake while it is busy.
 - Searches several videos at once in the background, while you work on other files. You choose
   how much of the PC it may use.
 - Lets you choose between fast and accurate models, from a menu or the options page.
 - Plays videos in the preview with the censoring on, at 0.5x to 4x speed (no sound).
-  Click or drag the timeline to any moment, or skip 5 seconds with the arrow keys.
+  Click or drag to any moment, go one frame or 5 seconds back or forward, or type a time.
+- Shows in lanes who is covered, and when. You can cover only a part of a video.
+- Marks moments where it is not sure, so you know where to look.
 - Leaves out metadata such as location, device and dates. Originals are never changed.
 
 | Style | Settings |
@@ -82,31 +84,56 @@ that `start.py` uses.
 | Mosaic | Blocks across the face; square, hexagon or dot blocks |
 | Bar / solid cover | Your own text (including Chinese, Japanese and Korean), font, colours, rectangle, rounded or oval |
 | Glitch | Safe (replaces the face) or real (distorts it); moving or frozen |
-| Emoji / own image | Size, tilt, position. "Upload own image..." is in the style and emoji lists; images are cut to a square |
+| Emoji / own image | Size, tilt, position. Choose **Image** to upload your own; images are cut to a square |
 | Blur | Strength |
 
 Every style also has opacity, size, tilt and position. Faces and 18+ body parts each have their
-own box of settings. A face cover can go over the full face, the eyes, the mouth, or eyes and mouth.
+own panel of settings; opening one folds the other. Every slider has a number next to it: click it, type,
+and press Enter. The mouse wheel never changes a setting. A face cover can go over the full face, the eyes, the mouth, or eyes and mouth.
+
+## The window
+
+- **Left:** everything found in the open photo or video. **How much to find** has three steps: Less,
+  Normal and More. More also finds small or unclear faces, but may cover wrong things. The exact
+  number is under **Search and speed**.
+- **Middle:** the picture. **Right:** how covers look, and the privacy label.
+- **Bottom:** your files, each with a small picture. It stays blurred until the file is searched.
+  A tick means ready, an eye that something stays visible, a question mark that there is
+  something to check.
+
+Press **?** for all keyboard shortcuts.
 
 ## Checking and adjusting
 
-- Everything found is listed in a row under the picture. Click a card to see where it is.
-  The button below the card covers or uncovers it.
-- In videos each card shows when that face was found, such as `0:02 - 0:05`. Click the time
-  to jump to the moment it first appears.
+- Click someone in the list, the picture or a lane to see where they are. The switch next to the name
+  covers or uncovers them. Hold Ctrl or Shift to choose several, then press C (cover) or V (leave visible).
+- In videos the list shows when each one was found, such as `0:02 - 0:05`. Click the time
+  to jump to the moment they first appear.
 - **Adjust a cover:** click it in the picture, then drag it to move it, a square to resize
-  it, or the round handle to turn it. "Reset box" puts it back.
-- **In videos** the change follows the person through the whole video. Change it again at
-  another moment and the cover glides from one position to the other.
-- To report a wrong cover without showing the picture, right-click its card and choose
-  "Copy details for a bug report". It copies only numbers.
-- **Undo** (Ctrl+Z) takes back moving, covering, uncovering, drawing and removing.
-- With faces and body parts in the row, a dropdown shows only one kind. "Cover these" and
-  "Uncover these" then change only that kind.
-- "Draw missed box" adds something that was not found, and asks what it is. In videos the box is followed for up
-  to 10 seconds each way, until it loses the picture or the scene changes.
+  it, or the round handle to turn it. The round arrow under the picture puts it back.
+- **A look for one person:** choose someone, then click "Only Face 1" on the right. What you change
+  then counts only for them, and a small brush marks them. "Use the general look again" takes it back.
+- **Draw a missed one** adds something that was not found, and asks what it is. In videos the box is
+  followed for up to 10 seconds each way, until it loses the picture or the scene changes. Delete
+  removes a drawn box.
+- **Undo** (Ctrl+Z) and **redo** (Ctrl+Shift+Z) work for covers and settings.
 - If the app is not sure where the eyes are, an eye or mouth cover grows to the whole face.
-- Press Delete to take the selected file off the list. The file itself is not deleted.
+- To report a wrong cover without showing the picture, right-click its row and choose
+  "Copy details for a bug report". It copies only numbers.
+- Press Delete in the row of files to take a file off the list. The file itself is not deleted.
+
+## The timeline
+
+Under a video, **Who and when** has a lane for everyone: teal or amber is covered, striped grey is visible,
+and empty means they are not there. Ctrl and scroll zooms in.
+
+- **Only a part:** drag along a lane, then choose Cover or Leave visible.
+- **Longer or shorter:** choose a lane and drag the white ends of its covers.
+- **Moments to check** are yellow, with a question mark: the app lost someone, or a cover may sit in the
+  wrong place. Press N to go to the next one. Answer with C, V, or M (it is fine as it is).
+- **Diamonds** show where you moved a cover by hand. Between two of them the cover glides. Click one to
+  go there, and press Delete to remove it.
+- **Same person as...** joins two lanes when the app took one person for two.
 
 ## Export
 
@@ -116,21 +143,21 @@ own box of settings. A face cover can go over the full face, the eyes, the mouth
 | Photos | PNG, JPEG, JPG | Same as the original |
 | Photos with a moving glitch | GIF, a two-second loop | Up to 1080 pixels on the long side |
 
-Export one file, or all of them as separate files or one ZIP. Video GIFs get very
+**Export** (Ctrl+E) saves one file, or all of them as separate files or one ZIP. Video GIFs get very
 large, so keep them short and small.
 
 ## Looking closely
 
 Scroll with the mouse over the picture to zoom in on that spot, up to 10x. Drag an empty part
 of the picture (or use the middle button) to move around. Scroll out to see everything again.
-F11, the **Full screen** button or a double-click on an empty part shows only the picture. Esc
+F, F11, the **Full screen** button or a double-click on an empty part shows only the picture. Esc
 goes back.
 
 ## Choose a model: fast or accurate
 
-The **Model** button at the bottom left switches with one click. **Options...** shows the same
+The model button at the top switches with one click. **Options** shows the same
 choices with explanations. They are remembered, and used for files searched from then on.
-Press **Search again** to repeat a finished file with another model.
+**Search this file again**, under Search and speed, repeats a finished file with another model.
 
 **Detector**, for videos. Photos always get the full search.
 
@@ -188,13 +215,14 @@ and faster.
 
 ## Power
 
-**Power** sets how much of the processor a search may use: Low (a quarter), Medium (half,
+**Power**, under Search and speed, sets how much of the processor a search may use: Low (a quarter), Medium (half,
 the default), High or Full. It can be changed during a search. More power also takes more
 memory: with 1080p videos about 1 GB at 4 threads, 2 to 2.5 GB at 8 and up to 4 GB at 12.
 
 ## Privacy label
 
-The label rates the current look, not whether every face was found.
+The label rates the current look, not whether every face was found. If someone has a look of their
+own, the weakest look counts.
 
 - **Strong**: the face is fully replaced (solid cover, safe glitch, full emoji).
 - **Medium**: hidden from people, but software may still recognise it (chunky mosaic, heavy blur).
@@ -215,7 +243,7 @@ Earlier logs are under **Options > Error log**. Logs hold steps and technical de
 |---|---|---|
 | Your originals | Where they were, never changed | Yours to keep or delete |
 | Exports | Where you save them | Yours |
-| Settings: models, power, last export folder | Windows registry, or `~/.config` | Stay |
+| Settings: models, power, last export folder, size of the window | Windows registry, or `~/.config` | Stay |
 | Log of the last session, up to 10 error reports | `%APPDATA%\PrivCensored`, or `~/.local/share` | Replaced by newer ones |
 | Work for recovery after a crash | The same folder, encrypted | When the app closes |
 
@@ -232,17 +260,19 @@ video is copied as it is, voices included.
 - A face that is never clearly seen is not covered. Covers start half a second
   early and bridge gaps of up to a second, but only once a face has been found.
 - Two models must agree before something counts as a face. Some bags, shirts and patterns
-  still pass. Click "Covered" under their card to uncover them.
+  still pass. Click "Covered" next to them to uncover them.
 - When a face turns away or slides out of view, its cover follows the movement in the
   picture for up to 2.5 seconds.
 - When people cross closely in front of each other, their numbers can swap. This
   matters if one of them is left visible, so check those moments.
-- A person who leaves and comes back, or appears after a cut, counts as someone new.
+- A person who leaves and comes back, or appears after a cut, counts as someone new, until you join
+  the two lanes.
+- The app does not notice every moment it gets wrong. No question mark does not mean all is well.
 - The 18+ search uses a small model. It misses some parts and has some false matches, so never
   rely on it alone. It says nothing about the age or consent of the people in a picture.
 - A bare chest counts as male, and is left alone, only when a clearly male face is near it.
   Otherwise it is covered, and can be uncovered by hand.
-- What your settings leave out stays visible, for example breasts if you cover "Genitals". Its card
+- What your settings leave out stays visible, for example breasts if you cover "Genitals". The list
   says "Visible". Click that to cover it anyway.
 - Very large photos need a lot of memory, about 3 GB for 48 megapixels.
 - "Nipples only" is an estimate from the breast's position. Check it closely.

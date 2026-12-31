@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PySide6.QtCore import Signal
@@ -10,7 +10,7 @@ from PySide6.QtCore import Signal
 from ..media import VideoReader, is_image, load_image
 from ..recovery import Vault
 from ..report import note
-from ..tracking import make_thumb
+from ..tracking import Choices, make_thumb
 from .photo_workers import _QueueWorker
 
 
@@ -25,7 +25,8 @@ class Saved:
     faces: list
     done: frozenset
     analysis: str | None = None  # name of the vault file with the search results
-    choices: tuple | None = None  # visible, forced, adjust
+    choices: Choices | None = None  # videos: see `choices_of`
+    outdated: dict[str, tuple[str, Choices]] = field(default_factory=dict)  # the same, see `MediaFile.outdated`
 
 
 def stamp_of(path: Path) -> tuple[int, int]:
@@ -38,8 +39,17 @@ def stamp_of(path: Path) -> tuple[int, int]:
 
 def without_pictures(analysis):
     slim = copy.copy(analysis)
-    slim.people = [replace(person, thumb=None) for person in analysis.people]
+    slim.people = [
+        replace(person, thumb=None, whole=tuple(replace(one, thumb=None) for one in person.whole))
+        for person in analysis.people
+    ]
     return slim
+
+
+def choices_of(analysis) -> Choices:
+    """What the user chose, small and without pictures. `Analysis.restore` brings
+    it back. Drawn people are saved with the search results."""
+    return analysis.state()._replace(drawn=None)
 
 
 class Saver(_QueueWorker):

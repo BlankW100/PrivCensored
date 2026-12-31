@@ -10,8 +10,9 @@ from PySide6.QtWidgets import QWidget
 
 from ..detector import Face, Nudge
 from ..effects import Area
+from .theme import AMBER, DEEP, MUTED, TEAL
 
-ACCENT, OFF = QColor("#4cc2b2"), QColor("#f2b85c")
+ACCENT, BODY, OFF = QColor(TEAL), QColor(AMBER), QColor("#ffffff")
 MAX_ZOOM = 10.0
 GRIP = 5  # half the size of a handle, in screen pixels
 # Handle positions on a cover, in halves of its size.
@@ -53,13 +54,17 @@ class Preview(QWidget):
     selected_changed = Signal(int)  # person, or -1
     toggled = Signal(int)
     drag_started = Signal()
+    drag_ended = Signal()
     nudged = Signal(int, str, object)  # person, region, Nudge
     box_drawn = Signal(float, float, float, float)
     fullscreen_wanted = Signal()
+    zoomed = Signal(float)
 
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(420, 260)
+        self.setMinimumSize(300, 160)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setAccessibleName("The picture")
         self.setMouseTracking(True)
         self.image: QImage | None = None
         self.faces: list[Face] = []
@@ -67,6 +72,10 @@ class Preview(QWidget):
         self.editable = False
         self.drawing = False
         self.selected = -1
+        self.chosen: set[int] = set()  # all that are chosen, with `selected`
+        self.names: dict[int, str] = {}  # person -> what the lists call them
+        self.bare: set[int] = set()  # those the look leaves visible
+        self.before = False  # covers are not shown now
         self.message = "Drop photos, videos or a folder here"
         self._start: QPointF | None = None
         self._end: QPointF | None = None
@@ -91,10 +100,23 @@ class Preview(QWidget):
     def fit(self) -> None:
         """Show the whole picture again."""
         self.zoom, self._middle, self._pan = 1.0, (0.5, 0.5), None
+        self.zoomed.emit(self.zoom)
         self.update()
 
-    def select(self, person: int) -> None:
-        self.selected = person
+    def zoom_by(self, factor: float, pos: QPointF | None = None) -> None:
+        """Zoom, and keep what is at `pos` there. Without it, the middle."""
+        if self.image is None:
+            return
+        pos = pos or QPointF(self.width() / 2, self.height() / 2)
+        spot = self._to_image(pos)
+        self.zoom = float(np.clip(self.zoom * factor, 1.0, MAX_ZOOM))
+        if self.zoom < 1.03:
+            self.zoom = 1.0
+        self._place(spot, pos)
+        self.zoomed.emit(self.zoom)
+
+    def select(self, person: int, chosen=()) -> None:
+        self.selected, self.chosen = person, {*chosen, person} - {-1}
         self.update()
 
     # --- positions ---
@@ -129,12 +151,7 @@ class Preview(QWidget):
     def wheelEvent(self, event):
         if self.image is None or self._drag or self._start or not event.angleDelta().y():
             return
-        pos = event.position()
-        spot = self._to_image(pos)
-        self.zoom = float(np.clip(self.zoom * 1.0015 ** event.angleDelta().y(), 1.0, MAX_ZOOM))
-        if self.zoom < 1.03:
-            self.zoom = 1.0
-        self._place(spot, pos)
+        self.zoom_by(1.0015 ** event.angleDelta().y(), event.position())
         event.accept()
 
     def _to_image(self, pos: QPointF, clamp: bool = False) -> QPointF:
@@ -194,30 +211,30 @@ class Preview(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#131517"))
+        painter.fillRect(self.rect(), QColor(DEEP))
         if self.image is None:
-            painter.setPen(QColor("#a3abb2"))
+            painter.setPen(QColor(MUTED))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.message)
             return
         rect, _ = self._view()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawImage(rect, self.image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self.zoom > 1:
-            painter.setPen(QColor("#ffffff"))
-            label = QRectF(10, 10, 64, 24)
-            painter.fillRect(label, QColor(0, 0, 0, 150))
-            painter.drawText(label, Qt.AlignmentFlag.AlignCenter, f"{self.zoom * 100:.0f}%")
+        if self.before:
+            self._paint_words(painter, "Before: no covers are shown", QPointF(self.width() / 2, 12))
         painter.setClipRect(rect.adjusted(-30, -30, 30, 30))
         for face in self.faces:
             if face.person == self.selected:
-                self._outline(painter, face, 3)
-            elif self.editable and (face.person == self._hover or not face.enabled):
+                self._outline(painter, face, 2.5)
+            elif face.person in self.chosen:
+                self._outline(painter, face, 2)
+            elif self.editable and (face.person == self._hover or not self._covered(face)):
                 self._outline(painter, face, 1.5)
         if self.editable and not self.drawing:
             for cover in self.covers:
                 if cover.person == self.selected:
-                    self._paint_grips(painter, cover.area)
+                    self._paint_grips(painter, cover)
+        painter.setClipping(False)
         if self._start and self._end:
             painter.setPen(QPen(ACCENT, 2))
             painter.drawRect(QRectF(self._to_screen(self._start), self._to_screen(self._end)).normalized())
@@ -226,27 +243,56 @@ class Preview(QWidget):
         box = QRectF(
             self._to_screen(QPointF(face.x, face.y)), self._to_screen(QPointF(face.x + face.w, face.y + face.h))
         )
-        style = Qt.PenStyle.SolidLine if face.enabled else Qt.PenStyle.DashLine
-        if width > 2:  # a dark edge keeps it visible on bright pictures
+        covered = self._covered(face)
+        color = OFF if not covered else ACCENT if face.kind == "face" else BODY
+        mine = [c for c in self.covers if c.person == face.person] if face.person == self.selected else []
+        if not (mine and self.editable):  # else the outline of the cover itself is enough
+            self._box(painter, box, color, width, covered)
+        if face.person == self.selected and face.person in self.names:
+            words = self.names[face.person] + ("" if covered else ", visible")
+            below = max([box.bottom(), *(self._to_screen(_global(c.area, x * c.area.w / 2, y * c.area.h / 2)).y()
+                                         for c in mine for x, y in GRIPS)])
+            self._paint_words(painter, words, QPointF(box.center().x(), min(below + 10, self.height() - 26)))
+
+    @staticmethod
+    def _box(painter: QPainter, box: QRectF, color: QColor, width: float, solid: bool) -> None:
+        if width > 1.5:  # a dark edge keeps it visible on bright pictures
             painter.setPen(QPen(QColor(0, 0, 0, 160), width + 3))
             painter.drawRect(box)
-        painter.setPen(QPen(ACCENT if face.enabled else OFF, width, style))
+        painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine if solid else Qt.PenStyle.DashLine))
         painter.drawRect(box)
 
-    def _paint_grips(self, painter: QPainter, area: Area) -> None:
+    def _covered(self, face: Face) -> bool:
+        return face.enabled and face.person not in self.bare
+
+    def _paint_words(self, painter: QPainter, words: str, top: QPointF) -> None:
+        width = painter.fontMetrics().horizontalAdvance(words) + 18
+        box = QRectF(top.x() - width / 2, top.y(), width, 22)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(16, 17, 18, 225))
+        painter.drawRoundedRect(box, 5, 5)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, words)
+
+    def _paint_grips(self, painter: QPainter, cover: Cover) -> None:
+        area = cover.area
+        face = next((f for f in self.faces if f.person == cover.person), None)
+        covered = face is not None and self._covered(face)
+        color = OFF if not covered else ACCENT if face.kind == "face" else BODY
         corners = [self._to_screen(_global(area, x * area.w / 2, y * area.h / 2)) for x, y in GRIPS]
         top, turn = corners[1], self._to_screen(self._turn_grip(area))
-        painter.setPen(QPen(QColor("#ffffff"), 1.5, Qt.PenStyle.DashLine))
-        painter.drawPolygon(QPolygonF([corners[0], corners[2], corners[4], corners[6]]))
-        painter.setPen(QPen(QColor("#ffffff"), 1.5))
-        painter.drawLine(top, turn)
-        painter.setPen(QPen(QColor("#0f2f2b"), 1))
-        painter.setBrush(QColor("#ffffff"))
+        line = Qt.PenStyle.SolidLine if covered else Qt.PenStyle.DashLine
+        for pen in (QPen(QColor(0, 0, 0, 160), 4), QPen(color, 1.6, line)):  # the dark edge shows on bright pictures
+            painter.setPen(pen)
+            painter.drawPolygon(QPolygonF([corners[0], corners[2], corners[4], corners[6]]))
+            painter.drawLine(top, turn)
+        painter.setPen(QPen(QColor("#0b1d1a"), 1.5))
+        painter.setBrush(color)
         shown = self._grips(area)
         for corner in (c for c, grip in zip(corners, GRIPS) if grip in shown):
             painter.drawRect(QRectF(corner.x() - GRIP, corner.y() - GRIP, GRIP * 2, GRIP * 2))
-        painter.setBrush(ACCENT)
-        painter.drawEllipse(turn, GRIP + 1, GRIP + 1)
+        painter.drawEllipse(turn, GRIP + 2, GRIP + 2)
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
     # --- mouse ---
@@ -347,7 +393,9 @@ class Preview(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, _event):
-        self._drag = None
+        drag, self._drag = self._drag, None
+        if drag and drag.moved:
+            self.drag_ended.emit()
         if self._pan:
             self._pan = None
             self.unsetCursor()

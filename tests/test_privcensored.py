@@ -1007,11 +1007,13 @@ def window(monkeypatch, tmp_path):
     """The real window, with a finder that finds nothing by itself."""
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
 
     from privcensored.ui import main_window
 
     app = QApplication.instance() or QApplication([])
+    QSettings().clear()  # an earlier test may have changed them
     monkeypatch.setattr(main_window.PhotoFinder, "ask", lambda self, tasks: None)
     window = main_window.MainWindow()
     window.app = app
@@ -1028,38 +1030,39 @@ def open_photo(window, folder, name, faces, layers):
     picture = window.loader.load(path)
     window._on_photo_loaded(path, picture, "")
     window.file.layers[:] = layers
+    window.panel.show_look(window.file.layers)
     window.file.faces, window.file.done = faces, frozenset({"face", "body"})
     window._faces_changed()
     return window.file
 
 
 def cards(window):
-    return {number: switch.text() for number, switch in window.people.switches.items()}
+    return {card.person: card.state for card in window.found.cards}
 
 
 def test_cards_tell_what_the_export_really_covers(window, tmp_path, face):
     parts = [replace(part(kind, x), person=n) for n, (kind, x) in
              enumerate((("breasts", 20), ("genitals", 120), ("male_chest", 220)), 1)]
     file = open_photo(window, tmp_path, "a.png", parts, [Layer(region="body", effect="cover")])
-    assert cards(window) == {1: "Covered", 2: "Covered", 3: "Visible"}
+    assert cards(window) == {1: "covered", 2: "covered", 3: "visible"}
     assert "2 covered, 1 visible" in window.info.text()
     file.layers[0].region = "genitals"
     window._look_changed()
-    assert cards(window) == {1: "Visible", 2: "Covered", 3: "Visible"}
+    assert cards(window) == {1: "visible", 2: "covered", 3: "visible"}
     window._toggle_person(3)  # cover it anyway, and take that back
-    assert cards(window)[3] == "Covered"
+    assert cards(window)[3] == "covered"
     export_photo(tmp_path / "out.png", window.frame, None, file.faces, file.layers)
     pixels = np.asarray(Image.open(tmp_path / "out.png"))
     assert pixels[80, 240].max() == 0 and pixels[80, 140].max() == 0 and pixels[80, 40].max() > 0
     window._undo()
-    assert cards(window)[3] == "Visible"
+    assert cards(window)[3] == "visible"
     window._cover_everyone(True, [1, 2, 3])
-    assert set(cards(window).values()) == {"Covered"}
+    assert set(cards(window).values()) == {"covered"}
     window._cover_everyone(False, [1, 3])
-    assert cards(window) == {1: "Visible", 2: "Covered", 3: "Visible"}
+    assert cards(window) == {1: "visible", 2: "covered", 3: "visible"}
     file.layers[0].opacity = 0
     window._look_changed()
-    assert set(cards(window).values()) == {"Visible"}
+    assert set(cards(window).values()) == {"visible"}
 
 
 def test_forced_covers_in_videos_survive_undo_and_a_new_search():
@@ -1093,19 +1096,24 @@ def test_changing_the_sensitivity_and_leaving_searches_again(window, tmp_path, f
     assert first.sensitivity == 70 and first.missing == ("face",) and not first.faces
 
 
-def test_space_and_arrows_work_on_what_has_the_focus(window, tmp_path, face, monkeypatch):
-    from PySide6.QtWidgets import QApplication
+def test_space_and_arrows_work_on_what_has_the_focus(window, tmp_path, face):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
 
     file = open_photo(window, tmp_path, "a.png", [replace(face, manual=False, person=1)], [Layer(effect="cover")])
     window.show()
-    monkeypatch.setattr(QApplication, "focusWidget", lambda: window.people.uncover)
-    window._space()
+    window.activateWindow()
+    window.found.uncover.setFocus()
+    QTest.keyClick(window.found.uncover, Qt.Key.Key_Space)
     assert not file.faces[0].enabled
-    monkeypatch.setattr(QApplication, "focusWidget", lambda: window.sensitivity)
-    before = window.sensitivity.value()
-    window._arrow(1)
-    assert window.sensitivity.value() == before + 1
-    monkeypatch.undo()
+    window.panel.open("search")
+    slider = window.sensitivity.slider
+    before = slider.value()
+    slider.setFocus()
+    QTest.keyClick(slider, Qt.Key.Key_Right)
+    assert slider.value() == before + 1
+    QTest.keyClick(slider, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert slider.value() == before + 11
 
 
 def test_a_missing_own_image_never_shows_the_face(window, tmp_path, face):
