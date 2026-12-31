@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, start-py]
+    branches: [main, start-py, try-together]
   pull_request:
 
 permissions:
