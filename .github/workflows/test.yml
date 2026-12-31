@@ -43,6 +43,11 @@ jobs:
       - name: Report
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python start.py --check
 
+      - name: Processor (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: (Get-CimInstance Win32_Processor).Name
+
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen
