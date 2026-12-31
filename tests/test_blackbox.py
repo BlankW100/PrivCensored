@@ -157,3 +157,27 @@ def test_a_hand_made_cover_keeps_its_place_when_nobody_is_found_again(face):
     old.set_nudge(1, "face", 1.2, Nudge(dx=2.0))
     new = join(None, Analysis(times, []), "face", old)
     assert [f.adjust["face"].dx for f in new.faces_at(1.2)] == [2.0]
+
+
+def test_an_export_right_after_changing_how_much_to_find(window, tmp_path, face, monkeypatch):
+    file = two_faces(window, tmp_path, face)
+    window.how_much.buttons.buttons[65].click()
+    monkeypatch.setattr(window.export_window, "exec", lambda: 0)
+    window._export_or_cancel()
+    assert file.missing == ("face",) and "still being searched" in window.export_window.note.text()
+
+
+def test_an_export_does_not_bring_back_an_old_search(video):
+    """How much to find was changed while the export searched with the old number."""
+    from types import SimpleNamespace
+
+    file, found = video.file, video.file.analysis
+    video.worker = SimpleNamespace(jobs=[SimpleNamespace(source=file.path, threshold=file.threshold)])
+    video.how_much.buttons.buttons[65].click()
+    video._detect_again()
+    video._keep_searched(file.path, "face", found)
+    still = file.analysis
+    video.how_much.buttons.buttons[40].click()
+    video._keep_searched(file.path, "face", found)
+    video.worker = None
+    assert still is None and file.analysis is not None

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from ..effects import Layer
 from ..media import PHOTO_FORMATS, QUALITY, VIDEO_FORMATS, export_suffix, free_path, output_path
 from ..report import note
+from ..tracking import Analysis
 from .export_worker import ExportWorker, Job
 from .model import MediaFile, copy_look
 from .widgets import ComboBox, Segments, finish_typing
@@ -151,6 +152,9 @@ class Exporting:
         finish_typing()
         if not self.file:
             return
+        if self.detect_timer.isActive():  # how much to find was changed a moment ago
+            self.detect_timer.stop()
+            self._detect_again()
         self.export_window.show_files(self.file, self.media)
         if self.export_window.exec() == QDialog.DialogCode.Accepted:
             self._export(self.export_window.files, self.export_window.pack.currentData())
@@ -205,13 +209,20 @@ class Exporting:
         ]
         self.worker = ExportWorker(jobs, target, mode, self.export_window.quality.currentData())
         self.worker.progress.connect(self._on_progress)
-        self.worker.searched.connect(self._keep_analysis)
+        self.worker.searched.connect(self._keep_searched)
         self.worker.finished_all.connect(self._on_finished)
         self.progress.setValue(0)
         self._update_state()
         note(f"export started: {len(jobs)} files, {mode}")
         self.worker.start()
         self._stay_awake()
+
+    def _keep_searched(self, path: Path, kind: str, found: Analysis) -> None:
+        """What the export searched itself, unless how much to find was changed meanwhile."""
+        job = next((job for job in self.worker.jobs if job.source == path), None) if self.worker else None
+        file = self._file_for(path)
+        if job and file and file.threshold == job.threshold:
+            self._keep_analysis(path, kind, found)
 
     def _on_progress(self, percent: int, name: str) -> None:
         self.progress.setValue(percent)
