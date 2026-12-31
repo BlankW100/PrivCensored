@@ -33,7 +33,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          $(python -c 'import start; print(start.WINDOW_LIBRARIES["apt"].replace("install", "install -y xvfb"))')
+          $(python -c 'import start; print(start.WINDOW_LIBRARIES["apt"].replace("install", "install -y xvfb fonts-noto-cjk"))')
 
       - name: First start sets up the libraries
         run: |

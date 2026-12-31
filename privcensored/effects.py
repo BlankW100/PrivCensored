@@ -34,11 +34,11 @@ EMOJI_DIR = Path(__file__).parent / "emoji"
 RANDOM_EMOJI = "random"
 
 FONTS = {
-    "Arial Bold": ["arialbd.ttf", "DejaVuSans-Bold.ttf"],
+    "Arial Bold": ["arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf"],
     "Impact": ["impact.ttf"],
-    "Consolas": ["consolab.ttf", "DejaVuSansMono-Bold.ttf"],
-    "Comic Sans": ["comicbd.ttf"],
-    "Georgia": ["georgiab.ttf"],
+    "Consolas": ["consolab.ttf", "Menlo.ttc", "DejaVuSansMono-Bold.ttf"],
+    "Comic Sans": ["comicbd.ttf", "Comic Sans MS Bold.ttf"],
+    "Georgia": ["georgiab.ttf", "Georgia Bold.ttf"],
 }
 # Used for characters the chosen font does not have. All ship with Windows;
 # the second half are the usual Linux and macOS ones. (file, index in file)
@@ -47,8 +47,9 @@ SCRIPT_FONTS = {
     "japanese": [("YuGothB.ttc", 0), ("meiryob.ttc", 0), ("msgothic.ttc", 0), (_NOTO, 0),
                  ("Hiragino Sans GB.ttc", 0)],
     "korean": [("malgunbd.ttf", 0), ("malgun.ttf", 0), (_NOTO, 1), ("AppleSDGothicNeo.ttc", 0)],
-    "chinese": [("msyhbd.ttc", 0), ("msyh.ttc", 0), ("simhei.ttf", 0), (_NOTO, 2), ("PingFang.ttc", 0)],
-    "other": [("segoeuib.ttf", 0), ("arialbd.ttf", 0), ("DejaVuSans-Bold.ttf", 0)],
+    "chinese": [("msyhbd.ttc", 0), ("msyh.ttc", 0), ("simhei.ttf", 0), (_NOTO, 2), ("PingFang.ttc", 0),
+                ("Hiragino Sans GB.ttc", 0), ("STHeiti Medium.ttc", 0)],
+    "other": [("segoeuib.ttf", 0), ("arialbd.ttf", 0), ("Arial Bold.ttf", 0), ("DejaVuSans-Bold.ttf", 0)],
 }
 
 CHEST_STYLES = {

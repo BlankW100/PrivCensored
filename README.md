@@ -37,6 +37,9 @@ used. After that, starting needs no internet. To remove everything, delete the f
 It is made for Windows 10 and 11, macOS 14 or newer, and Linux from about 2022, such as Ubuntu
 22.04. If something is missing, it says what to do.
 
+For Chinese, Japanese or Korean text on a bar, some Linux systems need an extra font, for example
+`sudo apt install fonts-noto-cjk`. Without it the letters show as empty boxes.
+
 | Command | What it does |
 |---|---|
 | `python start.py --check` | Shows versions and problems. Changes nothing, and shows no names |
