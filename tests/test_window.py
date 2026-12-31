@@ -405,7 +405,7 @@ def test_the_window_remembers_its_shape_and_no_names(video, tmp_path):
     assert not any("v.mp4" in str(settings.value(key)) for key in settings.allKeys())
     again = MainWindow()
     try:
-        assert (again.width(), again.height()) == (800, 700)
+        assert (again.width(), again.height()) == shape
         assert again.who.tall == tall and not again.who.is_open and again.panel.face_look.more
         assert [key for key, one in again.panel.sections.items() if one.header.isChecked()] == ["search"]
     finally:
