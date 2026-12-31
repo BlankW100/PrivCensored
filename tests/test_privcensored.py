@@ -1013,6 +1013,11 @@ def window(monkeypatch, tmp_path):
     from privcensored.ui import main_window
 
     app = QApplication.instance() or QApplication([])
+    # In a file of this test, never in the user's own settings. Windows saves nothing without a name.
+    app.setOrganizationName("PrivCensored test")
+    app.setApplicationName("PrivCensored test")
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "config"))
     QSettings().clear()  # an earlier test may have changed them
     monkeypatch.setattr(main_window.PhotoFinder, "ask", lambda self, tasks: None)
     window = main_window.MainWindow()
