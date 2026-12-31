@@ -1,0 +1,26 @@
+# For `uv tool run --from <this folder or its zip> privcensored` and for pip.
+# start.py and run.bat do not need this file.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "privcensored"
+description = "Offline face censoring for photos and videos"
+readme = "README.md"
+requires-python = ">=3.12,<3.16"
+license-files = ["LICENSE", "privcensored/models/*_LICENSE", "privcensored/models/*_NOTICE", "privcensored/emoji/LICENSE"]
+dynamic = ["version", "dependencies"]
+
+[project.gui-scripts]
+privcensored = "privcensored.__main__:main"
+
+[tool.setuptools]
+packages = ["privcensored", "privcensored.ui"]
+
+[tool.setuptools.package-data]
+privcensored = ["models/*", "emoji/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "privcensored.__version__" }
+dependencies = { file = ["requirements.txt"] }

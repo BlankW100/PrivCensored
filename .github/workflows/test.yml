@@ -1,0 +1,88 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, start-py]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, ubuntu-22.04, macos-latest]
+        python: ["3.12", "3.15"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The long numbers are exact versions, so nobody can change these two later.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Window libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          $(python -c 'import start; print(start.WINDOW_LIBRARIES["apt"].replace("install", "install -y xvfb"))')
+
+      - name: First start sets up the libraries
+        run: |
+          python start.py --setup-only
+          python -c 'import start; print("APP_PYTHON=" + start.python_in(start.environments()[0][1]).as_posix())' >> "$GITHUB_ENV"
+
+      - name: Report
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python start.py --check
+
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          "$APP_PYTHON" -m pip install -r requirements-dev.txt
+          "$APP_PYTHON" -m pytest
+
+      - name: The real window opens, closes, and comes back after a crash
+        run: |
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} "$APP_PYTHON" tests/window_check.py
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} "$APP_PYTHON" tests/window_check.py --crash
+
+      - name: Second start without a network (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo unshare --net setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            env "PATH=$PATH" "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" "HOME=$HOME" "XDG_DATA_HOME=$RUNNER_TEMP/data" \
+            QT_QPA_PLATFORM=offscreen python start.py
+          sleep 10
+          pgrep -f -- "-m privcensored"
+          grep "started" "$RUNNER_TEMP/data/PrivCensored/PrivCensored/session.log"
+          pkill -f -- "-m privcensored"
+
+      - name: Second start (Windows and Mac)
+        if: runner.os != 'Linux'
+        run: |
+          python start.py
+          sleep 15
+          grep "started" "${APPDATA:-$HOME/.local/share}/PrivCensored/PrivCensored/session.log"
+          if [ "$RUNNER_OS" = Windows ]; then taskkill //F //IM pythonw.exe; else pkill -f -- "-m privcensored"; fi
+
+      - name: run.bat still works (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          python -m venv .venv || exit /b 1
+          .venv\Scripts\python.exe -m pip install --disable-pip-version-check -r requirements.txt || exit /b 1
+          copy /y requirements.txt .venv\ready
+          del "%APPDATA%\PrivCensored\PrivCensored\session.log"
+          call run.bat
+          ping -n 16 127.0.0.1 >nul
+          findstr started "%APPDATA%\PrivCensored\PrivCensored\session.log" || exit /b 1
+          taskkill /F /IM pythonw.exe
