@@ -211,7 +211,8 @@ faint faces.
 
 **Use graphics card** in Options (Windows, off by default, experimental) moves the heaviest work
 to the graphics card. The app tests the card first, and uses it only if the results are right
-and faster.
+and faster. It works in a separate process, one picture at a time. If the driver hangs or crashes,
+only that process ends, and the processor finishes the search.
 
 ## Power
 
