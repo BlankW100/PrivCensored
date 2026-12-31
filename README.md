@@ -26,8 +26,9 @@ choice until this is well tested. The two do not disturb each other.
 1. Install Python 3.12, 3.13, 3.14 or 3.15 (64-bit) from
    [python.org](https://www.python.org/downloads/). Many Linux systems already have it.
 2. On this GitHub page, press **Code > Download ZIP** and unpack it. No account is needed.
-3. Open a terminal in the unpacked folder and run `python start.py`
-   (on Linux and Mac: `python3 start.py`).
+   On Windows, choose a place outside OneDrive, or it uploads the libraries too.
+3. Open a terminal in the unpacked folder and run `py start.py` on Windows, or
+   `python3 start.py` on Linux and Mac. If Windows does not know `py`, use `python start.py`.
 
 The first start downloads 120 to 310 MB from PyPI, the public library of Python, into the
 folder `.runtime`. It needs about 1.3 GB of free space. Every file is checked before it is

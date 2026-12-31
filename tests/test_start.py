@@ -274,3 +274,83 @@ def test_the_lock_file_covers_the_requirements():
     wanted = {name.lower() for name in re.findall(r"^([\w-]+)", (HERE / "requirements.txt").read_text("utf-8"), re.M)}
     assert wanted <= locked
     assert all("--hash=sha256:" in part for part in re.split(r"^(?=[\w-]+==)", lock, flags=re.M)[1:])
+
+
+# --- Nothing outside the folder, nothing that is not in the lock file ---
+
+
+def test_a_link_as_runtime_folder_is_refused(pc, tmp_path):
+    photos = tmp_path / "mine" / "photos"
+    photos.mkdir(parents=True)
+    try:
+        pc.runtime.symlink_to(tmp_path / "mine", target_is_directory=True)
+    except OSError:
+        pytest.skip("Windows allows links only to administrators")
+    for step in (prepare, lambda: start.pack(tmp_path / "usb")):
+        with pytest.raises(start.Stop, match="is a link"):
+            step()
+    assert photos.exists() and not pc.installer.commands
+
+
+def test_only_the_network_settings_of_pip_are_kept(monkeypatch, tmp_path):
+    for name in [name for name in os.environ if name.startswith("PIP_")]:
+        monkeypatch.delenv(name)
+    config = tmp_path / "pip.conf"
+    config.write_text("[global]\nindex-url = https://mirror.example/simple\nproxy = http://a:1\ntarget = /other\n"
+                      "[install]\nproxy = http://b:2\nrequirement = more.txt\n", "utf-8")
+    monkeypatch.setattr(start, "RUNTIME", tmp_path)
+    monkeypatch.setenv("PIP_CONFIG_FILE", str(config))
+    monkeypatch.setenv("PIP_PYTHON", "/another/python")
+    monkeypatch.setenv("PIP_TARGET", "/other")
+    monkeypatch.setenv("PIP_TIMEOUT", "99")
+    settings = start.pip_settings(sys.executable)
+    assert settings["PIP_INDEX_URL"] == "https://mirror.example/simple" and settings["PIP_PROXY"] == "http://b:2"
+    assert settings["PIP_TIMEOUT"] == "99" and settings["PIP_CONFIG_FILE"] == os.devnull
+    assert not {"PIP_TARGET", "PIP_REQUIREMENT", "PIP_PYTHON"} & set(settings)
+    seen = "import os; print('Downloading', sorted(n for n in os.environ if n[:4] == 'PIP_'))"
+    said = []
+    monkeypatch.setattr("builtins.print", said.append)
+    with open(tmp_path / "lock", "wb") as lock:
+        start.run([sys.executable, "-c", seen], lock)
+    assert said == ["  Downloading []"]
+
+
+def test_start_py_alone_says_to_unpack_the_zip(pc, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["start.py"])
+    with pytest.raises(start.Stop, match="unpack the whole ZIP"):
+        start.main()
+    assert not pc.runtime.exists()
+
+
+def test_downloads_are_kept_until_an_update_worked(pc, monkeypatch, tmp_path):
+    (tmp_path / "privcensored").mkdir()
+    (tmp_path / "privcensored" / "__init__.py").touch()
+    monkeypatch.setattr(sys, "argv", ["start.py"])
+    monkeypatch.setattr(start, "window_problem", lambda problem: "")
+    monkeypatch.setattr(start, "start", lambda env, files: None)
+    old = prepare()
+    pc.lock.write_text("one==2", "utf-8")
+    pc.installer.fails = NO_NETWORK
+    start.main()
+    assert folders(pc) == {old.name, "cache"}
+    pc.installer.fails = None
+    start.main()
+    start.main()
+    assert folders(pc) == {start.environments()[0][1].name}, "the old libraries go at the start after that"
+
+
+@pytest.mark.skipif(not start.LINUX, reason="only Linux looks for the window part itself")
+def test_brackets_in_the_folder_name(monkeypatch, tmp_path):
+    plugins = tmp_path / "a [1]" / "PySide6" / "Qt" / "plugins" / "platforms"
+    plugins.mkdir(parents=True)
+    (plugins / "libqxcb.so").write_text("not a library")
+    for name in ("av", "cv2", "numpy", "PIL", "PIL/Image", "PySide6", "PySide6/QtWidgets",
+                 "cryptography/hazmat/primitives/ciphers/aead"):
+        module = tmp_path / "a [1]" / f"{name}/__init__.py"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text("AESGCM = 1")
+    monkeypatch.setattr(start, "ROOT", tmp_path / "a [1]")
+    monkeypatch.setattr(start, "python_in", lambda env: sys.executable)
+    for name in ("QT_QPA_PLATFORM", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    assert re.match("WINDOW .*libqxcb.so", start.probe(tmp_path))

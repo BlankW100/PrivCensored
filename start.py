@@ -8,6 +8,7 @@ This file uses only what comes with Python. Old versions of Python must be able 
 it too, to say which version is needed, so it avoids newer grammar.
 """
 import argparse
+import ast
 import hashlib
 import importlib.util
 import os
@@ -47,7 +48,9 @@ try:
     import PySide6.QtWidgets
     if sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
         kinds = ["wayland*"] * bool(os.environ.get("WAYLAND_DISPLAY")) + ["xcb"]
-        paths = [p for k in kinds for p in glob.glob(f"{PySide6.__path__[0]}/Qt/plugins/platforms/libq{k}.so")]
+        folder = glob.escape(f"{PySide6.__path__[0]}/Qt/plugins/platforms")
+        paths = [p for k in kinds for p in glob.glob(f"{folder}/libq{k}.so")]
+        problem = ImportError("Qt has no part for windows")
         for path in paths:
             try:
                 ctypes.CDLL(path)
@@ -59,6 +62,8 @@ try:
 except (ImportError, OSError) as error:
     sys.exit(f"WINDOW {error}")
 """
+# What the user may have told pip about the way to PyPI. The checksums hold for any place.
+PIP_NETWORK = ("index-url", "extra-index-url", "trusted-host", "proxy", "cert", "client-cert", "timeout")
 WINDOW_LIBRARIES = {
     "apt": "sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libegl1 libgl1 libfontconfig1 libdbus-1-3 "
            "libglib2.0-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0",
@@ -176,6 +181,9 @@ def window_problem(problem):
 def only_one():
     """An open, locked file, so two starts do not set up at the same time. The lock ends
     with the program, also after a crash."""
+    if RUNTIME.is_symlink() or RUNTIME.is_junction():
+        raise Stop("The folder .runtime is a link to another place. PrivCensored deletes old files in it, so to "
+                   "keep yours safe it does not use links. Remove the link and start again.")
     try:
         RUNTIME.mkdir(exist_ok=True)
         file = open(str(RUNTIME / "lock"), "a+b")
@@ -196,11 +204,28 @@ def only_one():
     return file
 
 
+def pip_settings(python):
+    """The user's settings for pip, but only those about the network. Others could install
+    more than the lock file has, or into another folder."""
+    env = {name: value for name, value in variables().items() if name == "PIP_CONFIG_FILE" or name[:4] != "PIP_"}
+    listed = subprocess.run([python, "-I", "-m", "pip", "config", "list"], cwd=str(RUNTIME), env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    names, found = {name: "PIP_" + name.upper().replace("-", "_") for name in PIP_NETWORK}, {}
+    for line in sorted(listed.stdout.decode("utf-8", "replace").splitlines()):  # "install" comes last and counts
+        key, _, value = line.partition("=")
+        section, _, name = key.partition(".")
+        if section in ("global", "install") and name in names:
+            found[names[name]] = ast.literal_eval(value)
+    found.update((name, os.environ[name]) for name in names.values() if name in os.environ)
+    return {**found, "PIP_CONFIG_FILE": os.devnull, "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
+
+
 def run(command, lock):
     """Run a step of the setup. Of all that pip says, only the downloads are shown."""
     place = str(RUNTIME / "tmp")  # not the PC's own, which is a small memory disk on some Linux systems
     os.makedirs(place, exist_ok=True)
-    env = variables(TMPDIR=place, TEMP=place, TMP=place, PIP_USER="0", PIP_DISABLE_PIP_VERSION_CHECK="1")
+    env = {name: value for name, value in variables().items() if not name.startswith("PIP_")}
+    env.update(TMPDIR=place, TEMP=place, TMP=place, **(pip_settings(command[0]) if "pip" in command else {}))
     # The step holds the lock too: if only this program is killed, the next start waits for the step.
     keep = {} if WINDOWS else {"pass_fds": [lock.fileno()]}
     said = []
@@ -234,9 +259,9 @@ def explain(errors):
 
 def make_environment(env, lock, action, *options):
     """A new environment, and what pip then does with the libraries in it."""
-    run([sys.executable, "-m", "venv", str(env)], lock)
-    run([str(python_in(env)), "-m", "pip", action, "--require-hashes", "--only-binary", ":all:", "--retries", "2",
-         "--cache-dir", str(RUNTIME / "cache"), "-r", str(LOCK), *options], lock)
+    run([sys.executable, "-I", "-m", "venv", str(env)], lock)
+    run([str(python_in(env)), "-I", "-X", "utf8", "-m", "pip", action, "--require-hashes", "--only-binary", ":all:",
+         "--retries", "2", "--cache-dir", str(RUNTIME / "cache"), "-r", str(LOCK), *options], lock)
 
 
 def leftovers():
@@ -364,6 +389,9 @@ def check():
 def main():
     if sys.version_info < OLDEST:
         raise Stop(problems()[0])
+    if not (LOCK.exists() and (ROOT / "privcensored" / "__init__.py").exists()):
+        raise Stop("Files of PrivCensored are missing next to start.py. If you opened it inside the ZIP file, "
+                   "unpack the whole ZIP first and start it from the new folder.")
     parser = argparse.ArgumentParser(description="Starts PrivCensored. The first start sets it up.")
     parser.add_argument("files", nargs="*", help="photos and videos to open")
     parser.add_argument("--setup-only", action="store_true", help="set up, but do not start")
@@ -386,7 +414,8 @@ def main():
     if problem:
         raise Stop(problem)
     start(env, args.files)
-    if environments() == before and leftovers():
+    # Not after a failed setup: the next try can use its finished downloads.
+    if before[:1] == [(True, env)] and not args.reinstall and leftovers():
         try:
             with only_one():
                 remove(leftovers())
@@ -405,6 +434,11 @@ if __name__ == "__main__":
         print(f"\n{stop}")
     except KeyboardInterrupt:
         print("\nStopped. The next start goes on from here.")
+    except OSError as error:
+        print(f"\nThat did not work: {error}")
     if WINDOWS and sys.stdin and sys.stdin.isatty():
-        input("\nPress Enter to close.")  # after a double-click the window would be gone at once
+        try:
+            input("\nPress Enter to close.")  # after a double-click the window would be gone at once
+        except (EOFError, KeyboardInterrupt):
+            pass
     sys.exit(1)
