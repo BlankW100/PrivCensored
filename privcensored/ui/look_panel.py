@@ -1,9 +1,10 @@
 """Right side: how covers look, and how to search. One panel is open at a time."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
@@ -12,15 +13,15 @@ from PySide6.QtWidgets import (
 
 from ..effects import (
     BODY_REGIONS, CHEST_STYLES, EFFECTS, EMOJI_DIR, FACE_REGIONS, FONTS, LEVEL_NAMES, RANDOM_EMOJI, Layer,
-    emoji_names, load_picture, privacy_level,
+    drop_looks, emoji_names, general_layers, load_picture, privacy_level,
 )
 from .icons import TEXT, icon
+from .model import STYLE_NAMES, Card
 from .number import NumberSlider
 from .theme import AMBER, LEVEL_COLORS, TEAL
-from .widgets import ComboBox, button, keep_focus
+from .widgets import ComboBox, Segments, button, keep_focus
 
 UPLOAD = "Upload own image..."
-STYLE_NAMES = {**EFFECTS, "cover": "Bar", "image": "Image"}
 STYLE_TIPS = {"cover": "A bar or solid cover, with your own text if you like", "image": "Your own image"}
 ADVICE = {
     3: "The whole face is replaced.",
@@ -151,6 +152,11 @@ class LookSection(Section):
 
     layer: Layer | None = None
     regions: dict[str, str] = {}
+    layers: list[Layer] = []
+    person: Card | None = None
+    only = False  # change the look of `person` only
+    own_shown = False  # does the page say that this is a look of their own?
+    others = 0  # how many people have their own look
 
     def __init__(self, settings: QSettings, key: str, title: str, regions: dict[str, str], tip: str):
         super().__init__(key, title, tip)
@@ -158,11 +164,42 @@ class LookSection(Section):
         self.more = settings.value(f"more_{key}", False, type=bool)  # also show what is needed less often
         self.controls: dict[str, QWidget] = {}
 
-    def show_layer(self, layer: Layer | None) -> None:
-        """Changes go straight into `layer`. None means it is turned off."""
-        self.layer = layer
-        self.switch.setChecked(layer is not None)
+    def show_layers(self, layers: list[Layer], person: Card | None) -> None:
+        """Changes go straight into one of `layers`. `person` is chosen in the list."""
+        self.layers, self.person = layers, person
+        mine = [layer for layer in layers if layer.region in self.regions]
+        self.others = len({layer.person for layer in mine if layer.person is not None})
+        self.layer = next(iter(general_layers(mine)), None)
+        self.switch.setChecked(self.layer is not None)
+        own = next((layer for layer in mine if person and layer.person == person.person), None)
+        if own or not person:
+            self.only = own is not None  # someone with a look of their own: show that look
+        if self.only and self.layer:
+            self.layer = own or self._new_look()
         self._rebuild()
+
+    def _new_look(self) -> Layer:
+        """The start of a look for one person. It is not used before the first change."""
+        region = self.layer.region if self.key == "face" else self.person.kind
+        return replace(self.layer, person=self.person.person, region=region)
+
+    def _choose_scope(self, only: bool) -> None:
+        self.only = only
+        layer = self.layers and next((l for l in general_layers(self.layers) if l.region in self.regions), None)
+        if layer:
+            self.layer = layer
+            if only:
+                own = next((l for l in self.layers if l.person == self.person.person and l.region in self.regions), None)
+                self.layer = own or self._new_look()
+        self._rebuild()
+
+    def _general_again(self) -> None:
+        self.changing.emit(f"{self.key} own look", False)
+        self.settled.emit()
+        self.layers[:] = drop_looks(self.layers, self.person.person)
+        self.only = False
+        self.show_layers(self.layers, self.person)
+        self.changed.emit()
 
     def fold(self, is_open: bool) -> None:
         super().fold(is_open)
@@ -191,12 +228,17 @@ class LookSection(Section):
         self.scroll.verticalScrollBar().setValue(place)
 
     def _summarise(self) -> None:
-        layer = self.layer
-        self.show_summary(f"{STYLE_NAMES[layer.effect]}, {self.regions[layer.region].lower()}" if layer
-                          else "Off. Nothing is covered")
+        layer = next((l for l in general_layers(self.layers) if l.region in self.regions), None)
+        text = "Off. Nothing is covered"
+        if layer:
+            text = f"{STYLE_NAMES[layer.effect]}, {self.regions[layer.region].lower()}"
+            if self.others:
+                text += f", {self.others} own look{'s' if self.others > 1 else ''}"
+        self.show_summary(text)
 
     def _set(self, layer: Layer, key: str, value, rebuild: bool = False, held: bool = False) -> None:
         self.changing.emit(f"{self.key} {key}", held)
+        self._start_look(layer)
         setattr(layer, key, value)
         if rebuild:
             self._rebuild()
@@ -204,10 +246,17 @@ class LookSection(Section):
             self._summarise()
         self.changed.emit()
 
+    def _start_look(self, layer: Layer) -> None:
+        """The first change to a look for one person makes it count."""
+        if not any(one is layer for one in self.layers):
+            self.layers.append(layer)
+            self.others += 1
+
     def _slider(self, form, label, key, low, high, unit="%", tip="", big=10) -> None:
         layer = self.layer
         slider = NumberSlider(label, low, high, getattr(layer, key), unit, tip, big)
         slider.settled.connect(self.settled)
+        slider.settled.connect(lambda: QTimer.singleShot(0, lambda: self._show_own(slider.held)))
         slider.valueChanged.connect(lambda number: self._set(layer, key, number, held=slider.held))
         self.controls[key] = slider
         form.addRow(label, slider)
@@ -248,6 +297,38 @@ class LookSection(Section):
         paint()
         form.addRow(label, box)
 
+    def _scope(self, form) -> None:
+        """Whose look is changed here."""
+        everyone = "faces" if self.key == "face" else "parts"
+        name = self.person.name if self.person else ""
+        scope = Segments({True: f"Only {name}" if name else "Only one",
+                          False: f"All other {everyone}" if self.others else f"All {everyone}"}, "Change the look of")
+        scope.show_value(self.only)
+        scope.buttons[True].setEnabled(self.person is not None)
+        scope.setToolTip(f"Changes below count only for {name}, or for all" if name else
+                         "Choose one first, in the picture or in the list")
+        scope.chosen.connect(self._choose_scope)
+        self.controls["scope"] = scope
+        form.addRow(scope)
+        has_own = self.own_shown = self.only and any(layer is self.layer for layer in self.layers)
+        text = ""
+        if self.only:
+            text = f"{name} has its own look." if has_own else f"What you change now counts only for {name}."
+        elif self.others:
+            text = f"{self.others} own look{'s stay as they are' if self.others > 1 else ' stays as it is'}."
+        if text:
+            form.addRow(QLabel(text, objectName="hint"))
+        if has_own:
+            again = QPushButton("Use the general look again")
+            again.clicked.connect(self._general_again)
+            self.controls["general"] = again
+            form.addRow(again)
+
+    def _show_own(self, held: bool) -> None:
+        """A look was just started. Say so, but not while its slider is held."""
+        if not held and self.only and not self.own_shown and any(layer is self.layer for layer in self.layers):
+            self._rebuild()
+
     def _styles(self, form) -> None:
         grid = QGridLayout()
         grid.setSpacing(6)
@@ -263,7 +344,7 @@ class LookSection(Section):
             tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             tile.setFixedHeight(48)
             tile.clicked.connect(lambda _=False, effect=effect: self._pick_style(effect))
-            self.controls[effect] = tile
+            self.controls[f"style {effect}"] = tile
             grid.addWidget(tile, place // 3, place % 3)
         form.addRow(grid)
 
@@ -274,11 +355,13 @@ class LookSection(Section):
         elif effect != self.layer.effect:
             self._set(self.layer, "effect", effect, rebuild=True)
         else:
-            self.controls[effect].setChecked(True)
+            self.controls[f"style {effect}"].setChecked(True)
 
     def _build_form(self, form: QFormLayout, layer: Layer) -> None:
+        self._scope(form)
         self._styles(form)
-        self._choice(form, "Covers", "region", self.regions, rebuild=True)
+        if self.key == "face" or not self.only:
+            self._choice(form, "Covers", "region", self.regions, rebuild=True)
         if layer.region in ("body", "breasts", "male_chest"):
             self._choice(form, "Chest", "chest", CHEST_STYLES)
         effect, plain = layer.effect, layer.effect not in ("emoji", "image")
@@ -392,6 +475,7 @@ class LookSection(Section):
         layer, path = self.layer, self._ask_image()
         if path:
             self.changing.emit(f"{self.key} image", False)
+            self._start_look(layer)
             layer.effect, layer.image_path = "image", path
             self._rebuild()
             self.changed.emit()
@@ -408,6 +492,7 @@ class LookPanel(QFrame):
         super().__init__(objectName="right")
         self.settings = settings
         self.layers: list[Layer] = [Layer()]
+        self.person: Card | None = None
         self.aside: dict[tuple[int, str], list[Layer]] = {}  # settings of what is turned off, for each file
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -462,9 +547,19 @@ class LookPanel(QFrame):
     def show_look(self, layers: list[Layer]) -> None:
         """Show one file's look. Edits change `layers` in place."""
         self.layers = layers
-        for look, kind in ((self.face_look, "face"), (self.body_look, "body")):
-            look.show_layer(next(iter(self._of(kind)), None))
+        for look in (self.face_look, self.body_look):
+            mine = self.person and self.person.body == (look.key == "body")
+            look.show_layers(layers, self.person if mine else None)
         self._rate()
+
+    def show_person(self, card: Card | None) -> None:
+        """Who is chosen, so that only their look can be changed."""
+        was = self.person and (self.person.person, self.person.name)
+        self.person = card
+        if was != (card and (card.person, card.name)):
+            if not (was and card and was[0] == card.person):
+                self.face_look.only = self.body_look.only = False
+            self.show_look(self.layers)
 
     def show_count(self, text: str) -> None:
         self.count.setText(text)
@@ -477,6 +572,12 @@ class LookPanel(QFrame):
         """The file is gone, and another one's look may get the same id."""
         for kind in ("face", "body"):
             self.aside.pop((id(layers), kind), None)
+
+    def forget_people(self, layers: list[Layer]) -> None:
+        """After a new search the numbers can mean someone else."""
+        for kind in ("face", "body"):
+            if (id(layers), kind) in self.aside:
+                self.aside[id(layers), kind] = general_layers(self.aside[id(layers), kind])
 
     def _turn(self, kind: str, on: bool) -> None:
         """Turn faces or body parts on or off. Their settings are kept."""
@@ -508,4 +609,6 @@ class LookPanel(QFrame):
         advice = "Turn on Faces to hide who it is." if body_only else ADVICE[level]
         if see_through:
             advice = f"{' and '.join(see_through)}: the opacity is 0, so nothing is hidden. Raise it."
+        elif any(layer.opacity <= 0 for layer in self.layers):
+            advice = "The opacity is 0 in one of the looks, so something stays visible. Raise it."
         self.advice.setText(advice)

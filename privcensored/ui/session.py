@@ -9,7 +9,7 @@ from .. import recovery
 from ..effects import Layer
 from ..report import note
 from .model import MediaFile
-from .recovery_worker import Saved, stamp_of
+from .recovery_worker import Saved, choices_of, stamp_of
 
 
 class Session:
@@ -30,7 +30,7 @@ class Session:
             files.append(Saved(
                 file.path, stamp_of(file.path), [layer.to_dict() for layer in file.layers], file.sensitivity,
                 list(file.faces), file.done, name,
-                name and (file.analysis.visible, file.analysis.forced, file.analysis.adjust),
+                name and choices_of(file.analysis),
             ))
         self.saver.ask([(files, self.files.currentRow(), results)])
 
@@ -50,8 +50,9 @@ class Session:
                 people = [(face.person, 0.0, face) for face in file.faces]
                 if old.analysis and (analysis := recovery.vault().read(old.analysis)):
                     file.analysis = analysis
-                    analysis.visible, analysis.forced, analysis.adjust = old.choices
-                    people = [(p.number, analysis.times[p.best], p.faces[p.best]) for p in analysis.people]
+                    analysis.restore(old.choices)
+                    people = [(p.number, analysis.times[p.best], p.faces[p.best])
+                              for one in analysis.people for p in one.whole or (one,)]
                 if people:
                     wanted.append((file.path, people))
             self.media.append(file)
@@ -73,7 +74,7 @@ class Session:
         if not file:
             return
         if file.analysis:
-            for person in file.analysis.people:
+            for person in [one for p in file.analysis.people for one in (p, *p.whole)]:
                 if person.thumb is None:
                     person.thumb = thumbs.get(person.number)
         else:

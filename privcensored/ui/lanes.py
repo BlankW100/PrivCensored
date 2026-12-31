@@ -6,16 +6,19 @@ gets lanes with parts in seconds and tells what was clicked.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolTip, QVBoxLayout, QWidget,
 )
 
-from .found_list import STATES, paint_switch, switch_tip, thumb_pixmap
+from ..tracking import Check, Part
+from .found_list import STATES, paint_name, paint_switch, switch_tip, thumb_pixmap
 from .icons import icon, paint_icon
-from .model import Lane, clock
-from .theme import EDGE, LINE, MUTED, TEXT_COLOR
+from .model import STYLE_NAMES, Lane, clock
+from .theme import CHECK, EDGE, LINE, MUTED
 from .widgets import button, keep_focus
 
 RULER = 22
@@ -30,13 +33,29 @@ COLORS = {("covered", False): "#5cc7b8", ("covered", True): "#efb556", ("visible
           ("visible", True): "#566066"}
 
 
+@dataclass
+class _Drag:
+    """The mouse is held on a lane."""
+
+    lane: Lane
+    x: float  # where it began
+    side: str = ""  # "start" or "end" of a cover
+    cover: Part | None = None
+    time: float = 0.0
+    moved: bool = False
+
+
 class Lanes(QAbstractScrollArea):
     seek = Signal(float)  # go to this moment
     grabbed = Signal()  # the playhead is held
     dropped = Signal()
-    picked = Signal(int)
+    picked = Signal(int, bool)  # who, and is Ctrl held?
     toggled = Signal(int)
     zoomed = Signal()
+    part_chosen = Signal(int, float, float)
+    check_chosen = Signal(int, float)  # who, and when it starts
+    key_chosen = Signal(int, float)
+    end_moved = Signal(int, float, str, float)  # who, start of the cover, "start" or "end", to when
 
     def __init__(self):
         super().__init__()
@@ -54,6 +73,9 @@ class Lanes(QAbstractScrollArea):
         self.message = ""  # while there are no lanes yet
         self.zoom = 1.0  # 1 shows the whole video
         self.held = False
+        self.part: tuple[int, float, float] | None = None  # the part that is chosen
+        self.key: tuple[int, float] | None = None  # the diamond that is chosen
+        self._drag: _Drag | None = None
         self._pictures: dict[int, tuple] = {}
         self._hot = -1  # whose switch is under the mouse
         self.horizontalScrollBar().valueChanged.connect(self.viewport().update)
@@ -63,12 +85,18 @@ class Lanes(QAbstractScrollArea):
 
     def show_video(self, duration: float) -> None:
         self.duration, self.zoom, self.time, self.held = duration, 1.0, 0.0, False
+        self._drag = None
         self._pictures.clear()
         self._measure()
 
     def show_lanes(self, lanes: list[Lane], message: str = "") -> None:
         self.lanes, self.message = lanes, message
         self._measure()
+
+    def mark(self, part: tuple[int, float, float] | None, key: tuple[int, float] | None) -> None:
+        """Show this part or this diamond as chosen."""
+        self.part, self.key = part, key
+        self.viewport().update()
 
     def choose(self, people) -> None:
         people = set(people)
@@ -187,17 +215,96 @@ class Lanes(QAbstractScrollArea):
             painter.setClipRect(QRectF(self.left, max(top, RULER), right - self.left, tall))
             painter.setPen(QPen(QColor("#3b4246"), 1, Qt.PenStyle.DotLine))
             painter.drawLine(QPointF(self.left, top + tall / 2), QPointF(right, top + tall / 2))
-            for part in lane.parts:
-                x, end = self._x(part.start), self._x(part.end)
-                if end >= area.left() and x <= area.right():
-                    self._paint_part(painter, card, part.state, QRectF(x, top + 4, max(3.0, end - x), tall - 9), area)
+            def box(start: float, end: float, margin: float = 4) -> QRectF:
+                x = self._x(start)
+                return QRectF(x, top + margin, max(3.0, self._x(end) - x), tall - 2 * margin - 1)
+
+            seen = lambda place: place.right() >= area.left() and place.x() <= area.right()
+            parts = [self._as_dragged(part, lane) for part in lane.parts]
+            for part in parts:
+                if seen(place := box(part.start, part.end)):
+                    self._paint_part(painter, card, part.state, place)
+            for check in lane.checks:
+                if seen(place := box(check.start, check.end, 3)):
+                    self._paint_check(painter, check, place)
+            for key in lane.keys:
+                if seen(QRectF(self._x(key) - 9, top, 18, tall)):
+                    self._paint_key(painter, self._x(key), top + tall / 2, self.key == (card.person, key))
+            if chosen:
+                self._paint_ends(painter, parts, top, tall)
+            if self.part and self.part[0] == card.person:
+                painter.setPen(QPen(QColor("#ffffff"), 2))
+                painter.setBrush(QColor(255, 255, 255, 40))
+                painter.drawRoundedRect(box(*self.part[1:], 2), 3, 3)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.restore()
         if area.left() < self.left:
             self._paint_name(painter, card, top, tall, chosen)
         painter.setPen(QColor("#24282a"))
         painter.drawLine(QPointF(0, top + tall - 0.5), QPointF(right, top + tall - 0.5))
 
-    def _paint_part(self, painter: QPainter, card, state: str, box: QRectF, area: QRect) -> None:
+    def _as_dragged(self, part: Part, lane: Lane) -> Part:
+        """While its end is dragged, a cover is shown as it will be."""
+        drag = self._drag
+        if not drag or drag.lane is not lane or drag.cover != part or not drag.moved:
+            return part
+        return part._replace(start=min(drag.time, part.end)) if drag.side == "start" else (
+            part._replace(end=max(drag.time, part.start)))
+
+    def _paint_check(self, painter: QPainter, check: Check, box: QRectF) -> None:
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if check.done:  # only a small tick, it was looked at
+            spot = QRectF(box.center().x() - 8, box.center().y() - 8, 16, 16)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(GROUND))
+            painter.drawEllipse(spot)
+            paint_icon(painter, "ok", spot.adjusted(3, 3, -3, -3), "#d5dadc")
+            return
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(38, 33, 12, 235))
+        # If it is covered, the cover stays visible as a strip below.
+        painter.drawRoundedRect(box.adjusted(0, 0, 0, -5 if check.covered else 0), 4, 4)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(CHECK), 2, Qt.PenStyle.DashLine))
+        painter.drawRoundedRect(box.adjusted(1, 1, -1, -1), 4, 4)
+        words = painter.fontMetrics().horizontalAdvance("check")
+        full = box.width() > words + 34
+        x = box.center().x() - ((words + 18) / 2 if full else 6.5)
+        if box.width() > 14:
+            paint_icon(painter, "ask", QRectF(x, box.center().y() - 6.5, 13, 13), CHECK)
+        if full:
+            painter.drawText(QRectF(x + 18, box.y(), words + 4, box.height()), Qt.AlignmentFlag.AlignVCenter, "check")
+
+    @staticmethod
+    def _paint_key(painter: QPainter, x: float, y: float, chosen: bool) -> None:
+        side = 8 if chosen else 6
+        painter.setPen(QPen(QColor("#0e1413"), 1.5))
+        painter.setBrush(QColor("#ffffff"))
+        painter.drawPolygon(QPolygonF([QPointF(x, y - side), QPointF(x + side, y), QPointF(x, y + side),
+                                       QPointF(x - side, y)]))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if chosen:
+            painter.setPen(QPen(QColor("#ffffff"), 1.5))
+            painter.drawEllipse(QPointF(x, y), 11, 11)
+
+    def _paint_ends(self, painter: QPainter, parts: list[Part], top: float, tall: int) -> None:
+        """White ends to drag, on the covers of whoever is chosen."""
+        painter.setPen(QPen(QColor("#0e1413"), 1))
+        painter.setBrush(QColor("#ffffff"))
+        for part in parts:
+            if part.state == "covered":
+                for time in (part.start, part.end):
+                    painter.drawRoundedRect(QRectF(self._x(time) - 3, top + 5, 6, tall - 11), 3, 3)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        drag = self._drag
+        if drag and drag.side and drag.moved:
+            text = clock(drag.time, True)
+            box = QRectF(self._x(drag.time) + 8, top + tall / 2 - 9, painter.fontMetrics().horizontalAdvance(text) + 12, 18)
+            painter.fillRect(box, QColor("#e6e8e9"))
+            painter.setPen(QColor("#17191b"))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+
+    def _paint_part(self, painter: QPainter, card, state: str, box: QRectF) -> None:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(COLORS[state, card.body]))
         painter.drawRoundedRect(box, 4, 4)
@@ -207,6 +314,8 @@ class Lanes(QAbstractScrollArea):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         start = max(box.x(), self.left)  # the word stays in view when the start is scrolled away
         word, picture = STATES[state]
+        if state == "covered" and card.style:
+            word = STYLE_NAMES[card.style]
         room, ink = box.right() - start, "#e3e7e9" if state == "visible" else "#0e1413"
         if room > 28:
             paint_icon(painter, picture, QRectF(start + 7, box.center().y() - 6.5, 13, 13), ink)
@@ -227,10 +336,7 @@ class Lanes(QAbstractScrollArea):
         else:
             painter.drawPixmap(place, known[1], QRectF(known[1].rect()))
         switch = paint_switch(painter, card, self.left - 9, top + tall / 2, self._hot == card.person)
-        painter.setPen(QColor(TEXT_COLOR))
-        room = switch.x() - place.right() - 12
-        painter.drawText(QRectF(place.right() + 7, top, room, tall), Qt.AlignmentFlag.AlignVCenter,
-                         painter.fontMetrics().elidedText(card.name, Qt.TextElideMode.ElideRight, int(room)))
+        paint_name(painter, card, QRectF(place.right() + 7, top, switch.x() - place.right() - 12, tall))
 
     def _paint_ruler(self, painter: QPainter, width: int, area: QRect) -> None:
         painter.fillRect(QRect(0, 0, width, RULER), QColor(GROUND))
@@ -294,12 +400,42 @@ class Lanes(QAbstractScrollArea):
             self.toggled.emit(lane.card.person)
             return
         lane = self._lane_at(pos.y())
-        if pos.x() >= self.left and self.duration:
-            self.held = True  # from here the playhead follows the mouse
-            self.grabbed.emit()
-            self._drag_to(pos.x())
+        found = self._under(lane, pos.x()) if lane else None
         if lane:
-            self.picked.emit(lane.card.person)
+            self.picked.emit(lane.card.person, bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier))
+        if pos.x() < self.left or not self.duration:
+            return
+        self.held = True  # from here the playhead follows the mouse
+        self.grabbed.emit()
+        if isinstance(found, float):
+            self.show_time(found)
+            self.seek.emit(found)
+            self.key_chosen.emit(lane.card.person, found)
+            return
+        if lane:
+            side, cover = found if isinstance(found, tuple) and not isinstance(found, Check) else ("", None)
+            self._drag = _Drag(lane, pos.x(), side, cover)
+        if not (self._drag and self._drag.side):
+            self._drag_to(pos.x())
+        if isinstance(found, Check):
+            self.check_chosen.emit(lane.card.person, found.start)
+
+    def _under(self, lane: Lane, x: float) -> float | tuple[str, Part] | Check | None:
+        """What can be taken here: a diamond, the end of a cover, or a moment to check."""
+        if x < self.left:
+            return None
+        near = [key for key in lane.keys if abs(self._x(key) - x) <= 8]
+        if near:
+            return min(near, key=lambda key: abs(self._x(key) - x))
+        if lane.card.person in self.chosen:
+            ends = [(abs(self._x(time) - x), side, part) for part in lane.parts if part.state == "covered"
+                    for side, time in (("start", part.start), ("end", part.end))]
+            if ends:
+                far, side, part = min(ends, key=lambda end: end[0])
+                if far <= 6:
+                    return side, part
+        time = self._time_at(x)
+        return next((check for check in lane.checks if not check.done and check.start <= time < check.end), None)
 
     def _drag_to(self, x: float) -> None:
         time = self._time_at(x)
@@ -312,23 +448,43 @@ class Lanes(QAbstractScrollArea):
     def mouseMoveEvent(self, event) -> None:
         pos = event.position()
         if self.held:
+            drag = self._drag
+            if drag and not drag.moved and abs(pos.x() - drag.x) < 4:
+                return  # a click, not a drag
             bar, edge = self.horizontalScrollBar(), self.viewport().width()
             if self.zoom > 1 and not self.left <= pos.x() <= edge:  # go on beyond the edge
                 bar.setValue(bar.value() + (20 if pos.x() > edge else -20))
-            self._drag_to(min(max(pos.x(), self.left), edge))
+            x = min(max(pos.x(), self.left), edge)
+            if drag:
+                drag.moved, drag.time = True, self._time_at(x)
+                if not drag.side:
+                    start = self._time_at(drag.x)
+                    self.part = drag.lane.card.person, min(start, drag.time), max(start, drag.time)
+                self.viewport().update()
+            self._drag_to(x)
             return
         lane = self._on_switch(pos)
         hot = lane.card.person if lane else -1
         if hot != self._hot:
             self._hot = hot
             self.viewport().update()
-        self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if lane or pos.x() >= self.left
-                                  else Qt.CursorShape.ArrowCursor)
+        here = self._lane_at(pos.y())
+        found = self._under(here, pos.x()) if here else None
+        shape = Qt.CursorShape.PointingHandCursor if lane or pos.x() >= self.left else Qt.CursorShape.ArrowCursor
+        if isinstance(found, tuple) and not isinstance(found, Check):
+            shape = Qt.CursorShape.SizeHorCursor
+        self.viewport().setCursor(shape)
 
     def mouseReleaseEvent(self, _event) -> None:
+        drag, self._drag = self._drag, None
         if self.held:
             self.held = False
             self.dropped.emit()
+        if drag and drag.moved:
+            if drag.side:
+                self.end_moved.emit(drag.lane.card.person, drag.cover.start, drag.side, drag.time)
+            else:
+                self.part_chosen.emit(*self.part)
 
     def leaveEvent(self, _event) -> None:
         self._hot = -1
@@ -341,7 +497,14 @@ class Lanes(QAbstractScrollArea):
             if self._on_switch(event.pos()):
                 text = switch_tip(lane.card)
             elif lane:
-                text = f"{lane.card.name}, seen {lane.card.time}"
+                found = self._under(lane, event.pos().x())
+                text = f"{lane.card.name}, seen {lane.card.time}. Drag along the lane to choose only a part"
+                if isinstance(found, Check):
+                    text = found.reason
+                elif isinstance(found, float):
+                    text = "The cover was moved by hand here. Delete removes this change"
+                elif found:
+                    text = "Drag to make the cover longer or shorter"
             elif event.pos().y() < RULER:
                 text = "Click or drag to any moment. Ctrl and scroll to zoom"
             QToolTip.showText(event.globalPos(), text, self)
@@ -431,6 +594,18 @@ class WhoAndWhen(QFrame):
         self.fold_button.clicked.connect(lambda: self.fold(not self.is_open))
         self.text = QLabel(objectName="hint")
         self.text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        # Only what fits to what is chosen is shown, see `show_tools`.
+        self.tools = {
+            "cover": button("Cover", "hide", "Cover this moment (C)"),
+            "visible": button("Leave visible", "eye", "Leave this moment visible (V)"),
+            "checked": button("Mark as checked", "ok", "It is fine as it is (M)"),
+            "key": button("Remove", "cross", "Forget where the cover was moved at this moment (Delete)"),
+            "join": button("Same person as...", "join", "If the app took one person for two"),
+            "clear": button(picture="cross", tip="Choose the whole video again (Esc)", name="Choose no part"),
+        }
+        self.left_text = QLabel(objectName="hint")
+        self.next = button("Go to the next one", tip="Go to the next moment to check (N)")
+        self.next.setObjectName("check")
         self.less = button(picture="minus", tip="See more time (Ctrl and scroll)", name="Timeline: see more time")
         self.more = button(picture="plus", tip="See more detail (Ctrl and scroll)", name="Timeline: see more detail")
         self.fit = button("Fit all", tip="Show the whole video")
@@ -441,13 +616,59 @@ class WhoAndWhen(QFrame):
         self.lanes.zoomed.connect(self._zoomed)
         head.addWidget(self.fold_button)
         head.addWidget(self.text, 1)
+        for one in (*self.tools.values(), self.left_text, self.next):
+            head.addWidget(one)
         for one in (self.less, self.more, self.fit):
             head.addWidget(one)
         box.addLayout(head)
         box.addWidget(self.lanes, 1)
         keep_focus(self)
+        self.shown_tools: tuple[str, ...] = ()
+        self.left = 0
+        self.show_tools("", ())
+        self.show_left(0)
         self._zoomed()
         self.fold(is_open)
+
+    def show_tools(self, text: str, tools: tuple[str, ...], join: str = "") -> None:
+        """What is chosen, and what can be done with it."""
+        self.text.setText(text)
+        self.text.setToolTip(text)
+        self.shown_tools = tools
+        words = f"Same person as {join}" if join else "Same person as..."
+        if self.tools["join"].text().strip() != words:
+            self.tools["join"].setText(words)
+            self.tools["join"].setAccessibleName(words)
+        self._make_room()
+
+    def show_left(self, count: int) -> None:
+        """How many moments there are to check."""
+        self.left = count
+        self.left_text.setText(f"{count} to check")
+        self._make_room()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._make_room()
+
+    def _make_room(self) -> None:
+        """On a small window the tools for what is chosen come before the rest,
+        which can also be done with the keyboard and the mouse wheel."""
+        for name, one in self.tools.items():
+            one.setVisible(name in self.shown_tools)
+        self.tools["checked"].setText("Mark as checked")
+        need = 230 if self.text.text() else 20
+        parts = [self.next] * bool(self.left) + [self.tools[name] for name in self.shown_tools]
+        need += sum(one.sizeHint().width() + 6 for one in parts)
+        room = self.width()
+        if need > room:
+            self.tools["checked"].setText("Checked")
+            self.tools["clear"].hide()  # Esc does the same
+        self.next.setVisible(self.left > 0)
+        self.fold_button.setText("Who and when" if need + 330 < room or not self.shown_tools else "")
+        for widgets, wide in (((self.less, self.more, self.fit), 200), ((self.left_text,), 290)):
+            for one in widgets:
+                one.setVisible(need + wide < room and (one is not self.left_text or self.left > 0))
 
     def fold(self, is_open: bool, remember: bool = True) -> None:
         """Folded, only the ruler stays, to move through the video."""

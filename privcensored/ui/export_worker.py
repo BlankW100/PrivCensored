@@ -10,7 +10,7 @@ from PySide6.QtCore import QThread, Signal
 from .. import recovery
 from ..body import BodyDetector
 from ..detector import Face, FaceDetector, same_face
-from ..effects import Layer, is_covered
+from ..effects import Layer, is_covered, renumber_looks
 from ..media import Cancelled, export_photo, export_video, is_image, load_image, make_zip, output_path, partial_path
 from ..tracking import Analysis, SearchSetup, join, search_video
 from .track_workers import AnalysisWorker
@@ -130,4 +130,6 @@ class ExportWorker(QThread):
             )
             self.searched.emit(job.source, kind, found)
         # The window adds the same results itself, so work on a copy here.
-        return join(current and replace(current), found, kind, job.earlier)
+        result = join(current and replace(current), found, kind, job.earlier)
+        job.layers = renumber_looks(job.layers, result.renumbered, kind)
+        return result

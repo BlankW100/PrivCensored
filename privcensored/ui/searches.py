@@ -8,11 +8,12 @@ import cv2
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from ..detector import Face, same_face
+from ..effects import renumber_looks
 from ..engine import forget_gpu_test
 from ..power import searches_for, slots, stay_awake
 from ..report import note
 from ..tracking import Analysis, join
-from .model import KIND_NAMES, MediaFile, clock
+from .model import KIND_NAMES, MediaFile, clock, copy_look
 from .photo_workers import Task
 from .track_workers import AnalysisWorker, FollowWorker, GpuTestWorker
 
@@ -47,7 +48,9 @@ class Searches:
             # Keep what the user changed by hand, also while this was running.
             known = [f for f in file.faces if (f.kind == "face") == (task.kind == "face")]
             pairs = [(f, t) for f, t in zip(found, thumbs) if not any(same_face(f, old) for old in known)]
-            new = self._numbered([f for f, _ in pairs], file.faces)
+            # Undo can bring back faces that were removed, so their numbers stay taken.
+            taken = file.faces + [face for step in file.undo + file.redo for face in step.choices]
+            new = self._numbered([f for f, _ in pairs], taken)
             file.thumbs.update({face.person: thumb for face, (_, thumb) in zip(new, pairs)})
             file.faces, file.done = file.faces + new, file.done | {task.kind}
             for steps in (file.undo, file.redo):
@@ -76,7 +79,8 @@ class Searches:
             return  # the user is somewhere else by now
         self.frame_task = None
         if self.file and self.reader and not self.player and "face" in self.file.missing:
-            self.faces = self.faces + self._numbered(found, self.faces)
+            # Not numbers of real people, or somebody's own look would be used for them.
+            self.faces = self.faces + [replace(face, person=100_000 + i) for i, face in enumerate(found)]
             self._render()
             self._update_info()
 
@@ -100,8 +104,10 @@ class Searches:
         file.undo.clear()
         file.redo.clear()
         file.problems = {}
+        self.panel.forget_people(file.layers)
         if file.photo:
-            file.faces = [f for f in file.faces if f.manual or not f.enabled or f.forced or f.adjust]
+            file.faces = [f for f in file.faces if f.manual or not f.enabled or f.forced or f.adjust
+                          or file.own_look(f.person)]
             file.done = frozenset()
             file.thumbs = {f.person: file.thumbs[f.person] for f in file.faces if f.person in file.thumbs}
             file.round += 1
@@ -223,12 +229,16 @@ class Searches:
         if not file or (file.analysis and kind in file.analysis.searched):
             return
         file.analysis = join(file.analysis, found, kind, file.outdated)
+        for layers in (file.layers, *(step.layers for step in file.undo + file.redo)):
+            layers[:] = renumber_looks(layers, file.analysis.renumbered, kind)
         if not file.missing:
             file.outdated = None
         self._show_status(file)
         if file is self.file:
             if self.player:
                 self.player.faces_at = self._faces_at()
+                self.player.layers = copy_look(file.layers)
+            self.panel.show_look(file.layers)
             self._faces_changed()
             self._update_state()
 
@@ -251,7 +261,7 @@ class Searches:
         if self.follower and self.sender() is self.follower:
             self.follower = None
             self._update_state(info=False)
-            self._say(f"The box could not be followed: {text}", warn=True)
+            self._say(f"The box could not be followed: {text}", look="warn")
 
     def _on_followed(self, faces: dict, thumb) -> None:
         if not self.follower or self.sender() is not self.follower:

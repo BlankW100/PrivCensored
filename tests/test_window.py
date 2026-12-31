@@ -5,13 +5,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PIL import Image
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLineEdit
 
 from privcensored.detector import Face
 from privcensored.effects import Layer, is_covered
+from privcensored.media import export_photo
 from privcensored.tracking import Analysis, Person
 from privcensored.ui.file_strip import PictureTask, StripPainter, coarse
 from privcensored.ui.model import MediaFile, clock, read_clock
@@ -365,7 +366,7 @@ def test_one_frame_and_typed_time(video):
 def test_a_person_chosen_in_the_list_is_shown(video):
     video._show_video_frame(0.8)
     video._picked([1], 1)
-    assert video.file.analysis.index_at(video.time) in video.file.person(1).faces
+    assert video.file.analysis.index_at(video.time) in video.file.analysis.person(1).faces
     video._go_to_start(3)
     assert video.time == 0 and video.chosen == [3]
 
@@ -438,9 +439,7 @@ def test_the_longest_words_fit_the_smallest_window(video):
         video.resize(width, 700)
         video.app.processEvents()
         bar = video.transport
-        for moved in (True, False):
-            bar.show_reset(moved)
-            assert bar.layout().minimumSize().width() <= bar.width(), (width, moved)
+        assert bar.layout().minimumSize().width() <= bar.width(), width
 
 
 def test_a_file_knows_its_people(face):
@@ -448,3 +447,331 @@ def test_a_file_knows_its_people(face):
     file.faces = [replace(face, person=1, kind="breasts"), replace(face, person=2, manual=False),
                   replace(face, person=3)]
     assert [(card.name, card.drawn) for card in file.cards()] == [("Face 1", False), ("Face 2", True)]
+
+
+# --- parts, moments to check, joining and looks for one person -----------------
+
+
+@pytest.fixture
+def lost(window, tmp_path, face, monkeypatch):
+    """4 seconds. Face 1 is lost at 1.2 s and comes back at 2.0 s as Face 2. Face 3 is always there."""
+    make_video(tmp_path / "v.mp4", frames=100, size=(640, 360), audio=None)
+    monkeypatch.setattr(type(window), "_search_next", lambda self: None)
+    window.add_files([tmp_path / "v.mp4"])
+    here, there = Face.from_box(100, 100, 60, 70), Face.from_box(400, 100, 60, 70)
+    found = lambda f, n, frames: Person(n, {i: replace(f, manual=False, score=0.9) for i in frames})
+    window.file.layers[:] = [Layer(effect="cover")]
+    window.file.analysis = Analysis(
+        [i / 25 for i in range(100)], [found(here, 1, range(30)), found(here, 2, range(50, 100)),
+                                       found(there, 3, range(100))],
+        searched=frozenset({"face"}), size=(640, 360))
+    window.panel.show_look(window.file.layers)
+    window.resize(1440, 900)
+    show(window)
+    window._faces_changed()
+    return window
+
+
+def drag(lanes, row, start, end, offset=0):
+    y = 22 + row * lanes.lane_height + lanes.lane_height // 2
+    place = lambda time: QPoint(round(lanes._x(time)) + offset, y)
+    QTest.mousePress(lanes.viewport(), LEFT, Mod.NoModifier, place(start))
+    for share in (0.3, 0.7, 1.0):
+        spot = QPointF(place(start + (end - start) * share))
+        lanes.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, spot, lanes.viewport().mapToGlobal(spot),
+                                         LEFT, LEFT, Mod.NoModifier))
+    QTest.mouseRelease(lanes.viewport(), LEFT, Mod.NoModifier, place(end))
+
+
+def spans(window, person):
+    lane = next(lane for lane in window.lanes.lanes if lane.card.person == person)
+    return [(round(p.start, 1), round(p.end, 1), p.state) for p in lane.parts]
+
+
+def test_a_part_chosen_with_the_mouse(lost):
+    drag(lost.lanes, 2, 1.0, 3.0)
+    assert lost.part[0] == 3 and lost.part[1:] == pytest.approx((1.0, 3.0), abs=0.02)
+    assert lost.who.shown_tools == ("cover", "visible", "clear") and not lost.file.undo
+    lost.who.tools["visible"].click()
+    assert spans(lost, 3) == [(0.0, 1.0, "covered"), (1.0, 3.0, "visible"), (3.0, 4.0, "covered")]
+    assert cards(lost)[3] == "partly" and "partly covered" in lost.panel.count.text()
+    QTest.keyClick(lost, Key.Key_C)  # still chosen, so the same part again
+    assert cards(lost)[3] == "covered"
+    QTest.keyClick(lost, Key.Key_Escape)
+    assert lost.part is None and lost.chosen == [3]
+    lost._undo()
+    assert cards(lost)[3] == "partly"
+    lost._cover_everyone(True, [1, 2, 3])
+    assert spans(lost, 3) == [(0.0, 4.0, "covered")]  # "Cover all" leaves no part bare
+    lost._undo()
+    lost._undo()
+    assert cards(lost)[3] == "covered" and not lost.file.undo
+
+
+def test_a_part_chosen_with_keys(lost):
+    lost._choose([3])
+    lost._show_video_frame(1.0)
+    QTest.keyClicks(lost, "[")
+    lost._show_video_frame(2.0)
+    QTest.keyClicks(lost, "]")
+    QTest.keyClick(lost, Key.Key_V)
+    assert spans(lost, 3)[1] == (1.0, 2.0, "visible")
+
+
+def test_dragging_the_ends(lost):
+    lost._choose([1])
+    drag(lost.lanes, 0, 1.2, 1.8, -2)
+    assert spans(lost, 1) == [(0.0, 1.8, "covered")] and len(lost.file.undo) == 1
+    assert {f.person for f in lost.file.analysis.faces_at(1.6) if f.enabled} == {1, 3}
+    lost._undo()
+    assert spans(lost, 1) == [(0.0, 1.2, "covered")]
+
+
+def test_moments_to_check(lost):
+    assert cards(lost) == {1: "check", 2: "covered", 3: "covered"}
+    assert "One moment to check" in lost.panel.count.text() and lost.files.info(0).state == "check"
+    assert not lost.who.shown_tools and lost.who.next.isVisible()  # calm until something is chosen
+    QTest.keyClick(lost, Key.Key_N)
+    assert lost.time == pytest.approx(1.2, abs=0.01) and lost.chosen == [1]
+    assert "not covered here" in lost.info.text() and lost.who.shown_tools[2:4] == ("checked", "join")
+    assert "Face 2" in lost.who.tools["join"].text()
+    QTest.keyClick(lost, Key.Key_C)
+    assert not lost.open_checks and cards(lost)[1] == "covered" and "covered from 0:01.2" in lost.info.text()
+    assert 1 in {f.person for f in lost.file.analysis.faces_at(1.6) if f.enabled}
+    lost._undo()
+    assert cards(lost)[1] == "check" and lost.file.analysis.checks()
+    QTest.keyClick(lost, Key.Key_N)
+    QTest.keyClick(lost, Key.Key_M)
+    assert cards(lost)[1] == "covered" and not lost.who.next.isVisible()
+    lost._undo()
+    lost._toggle_person(1)  # clicking the question mark shows the moment and changes nothing
+    assert lost.check and cards(lost)[1] == "check"
+    lost._undo()
+    lost._redo()
+
+
+def test_joining_and_taking_it_back(lost):
+    lost._choose([2])
+    lost.panel.face_look._choose_scope(True)
+    lost.panel.face_look.controls["width"].setValue(150)
+    lost._choose([1, 3])
+    assert lost.who.shown_tools == ()  # both are in the picture at once
+    lost._join(1, 3)
+    assert len(lost.found.cards) == 3 and "two people" in lost.info.text()
+    lost._choose([1, 2])
+    assert lost.who.shown_tools == ("join",)
+    lost.who.tools["join"].click()
+    assert [card.name for card in lost.found.cards] == ["Face 1", "Face 3"] and lost.chosen == [1]
+    assert [layer.person for layer in lost.file.layers] == [None, 1] and lost.found.cards[0].own
+    lost._undo()
+    assert [layer.person for layer in lost.file.layers] == [None, 2]
+    assert [card.name for card in lost.found.cards] == ["Face 1", "Face 2", "Face 3"]
+    lost._redo()
+    assert len(lost.found.cards) == 2
+
+
+def test_diamonds_in_the_lanes(lost):
+    from privcensored.detector import Nudge
+
+    for time in (0.4, 0.8):
+        lost._show_video_frame(time)
+        lost._remember()
+        lost._nudge(3, "face", Nudge(dx=time))
+    lost.preview.drag_ended.emit()
+    lanes = lost.lanes
+    assert lanes.lanes[2].keys == pytest.approx([0.4, 0.8])
+    y = 22 + 2 * lanes.lane_height + lanes.lane_height // 2
+    QTest.mouseClick(lanes.viewport(), LEFT, Mod.NoModifier, QPoint(round(lanes._x(0.4)) + 3, y))
+    assert lost.key == (3, pytest.approx(0.4)) and lost.target == pytest.approx(0.4)
+    QTest.keyClick(lost, Key.Key_Delete)
+    assert lost.lanes.lanes[2].keys == pytest.approx([0.8]) and lost.key is None and len(lost.found.cards) == 3
+    lost._undo()
+    assert len(lost.lanes.lanes[2].keys) == 2
+
+
+def test_a_look_for_one_person_in_a_photo(window, tmp_path, face):
+    file = two_faces(window, tmp_path, face)
+    look = window.panel.face_look
+    assert not look.controls["scope"].buttons[True].isEnabled()
+    window._choose([1])
+    scope = look.controls["scope"].buttons
+    assert scope[True].text() == "Only Face 1" and scope[False].isChecked()
+    scope[True].click()
+    assert len(file.layers) == 1 and not file.undo  # nothing changed yet
+    look._pick_style("blur")
+    assert [(l.effect, l.person) for l in file.layers] == [("cover", None), ("blur", 1)]
+    assert window.found.cards[0].own and "general" in look.controls and "1 own look" in look.summary.text()
+    window._choose([])  # nobody chosen: the general look again
+    assert look.layer is file.layers[0] and look.controls["scope"].buttons[False].isChecked()
+    look.controls["opacity"].setValue(0)
+    assert cards(window) == {1: "covered", 2: "visible"}
+    export_photo(tmp_path / "out.png", window.frame, None, file.faces, file.layers)
+    window._undo()
+    window._choose([1])
+    assert look.only and look.layer.effect == "blur"  # someone with an own look: show it
+    other = open_photo(window, tmp_path, "b.png", [], [Layer()])
+    window.files.setCurrentRow(0)
+    window.loader.wait(10)
+    window._on_photo_loaded(file.path, window.loader.load(file.path), "")
+    window._use_everywhere()
+    assert [(l.effect, l.person) for l in other.layers] == [("cover", None)]
+    window._choose([1])
+    window._detect_again()  # the face stays, or its look would go to someone else
+    assert [f.person for f in file.faces] == [1]
+    window._choose([1])
+    look.controls["general"].click()
+    assert len(file.layers) == 1 and not look.only
+    window._undo()
+    assert len(file.layers) == 2
+
+
+def test_a_slider_that_starts_an_own_look_can_be_dragged_on(window, tmp_path, face):
+    file = two_faces(window, tmp_path, face)
+    window._choose([2])
+    look = window.panel.face_look
+    look._choose_scope(True)
+    control = look.controls["width"]
+    control.slider.setSliderDown(True)
+    for value in (110, 120, 130):
+        control.slider.setValue(value)
+        window.app.processEvents()
+    assert look.controls["width"] is control and file.layers[1].width == 130 and len(file.undo) == 1
+    control.slider.setSliderDown(False)
+    window.app.processEvents()
+    assert "general" in look.controls
+
+
+def test_removing_a_drawn_box_removes_its_look(window, tmp_path, face):
+    file = two_faces(window, tmp_path, face)
+    window._add_box(200, 100, 60, 60)
+    window.panel.face_look._choose_scope(True)
+    window.panel.face_look._pick_style("blur")
+    window._remove_drawn([3])
+    assert len(file.layers) == 1
+    window._undo()
+    assert len(file.layers) == 2 and window.found.cards[2].own
+
+
+def test_own_looks_follow_the_person_into_a_new_search(lost):
+    lost._choose([3])
+    lost.panel.face_look._choose_scope(True)
+    lost.panel.face_look._pick_style("blur")
+    file, old = lost.file, lost.file.analysis
+    lost._forget_results(file)
+    found = Analysis(old.times, [replace(old.person(n), number=i) for i, n in enumerate((3, 1, 2), 1)], size=old.size)
+    lost._keep_analysis(file.path, "face", found)
+    assert [layer.person for layer in file.layers] == [None, 1]
+    assert file.analysis.person(1).faces[0].x == 400
+
+
+def test_preview_and_export_agree_everywhere(lost, tmp_path):
+    """Parts, an own look and joined people, at times inside and outside of them."""
+    from privcensored.media import VideoReader, export_video
+
+    lost._choose([3])
+    lost.panel.face_look._choose_scope(True)
+    lost._look_changing("face color", False)
+    layer = lost.panel.face_look.layer
+    lost.panel.face_look._set(layer, "color", "#0000ff")
+    drag(lost.lanes, 2, 1.0, 2.0)
+    lost._answer(False)
+    lost._join(1, 2)
+    lost._next_check()
+    lost._answer(True)
+    file = lost.file
+    export_video(file.path, tmp_path / "o.mp4", file.layers, file.analysis.faces_at, 1080)
+    reader = VideoReader(tmp_path / "o.mp4")
+    lane = {one.card.person: one.parts for one in lost.lanes.lanes}
+    try:
+        for time in (0.0, 0.5, 0.96, 1.04, 1.5, 1.92, 2.08, 3.0, 3.9):
+            lost._show_video_frame(time)
+            image, pixels = lost.preview.image, reader.frame_at(time)
+            assert reader.position == pytest.approx(lost.time, abs=0.002)
+            for who, x in ((1, 130), (3, 430)):
+                seen, saved = image.pixelColor(x, 135), pixels[135, x]
+                assert np.abs(np.array([seen.blue(), seen.green(), seen.red()]) - saved).max() < 25, (time, who)
+                state = next((p.state for p in lane[who] if p.start <= time < p.end), None)
+                covered = saved[1] < 25 if who == 1 else saved[0] > 200 and saved[2] < 60
+                assert covered == (state == "covered"), (time, who)
+    finally:
+        reader.close()
+
+
+def test_buttons_are_wide_enough_for_their_words(lost):
+    for people in ([], [1, 2]):
+        lost._choose(people)
+        for kind in ("", "face"):
+            lost.found.filter.show_value(kind)
+            lost.found.set_low(False)
+            lost.found._show()
+            for width in (1180, 1440, 1920):
+                lost.resize(width, 900)
+                lost.app.processEvents()
+                for one in (lost.found.cover, lost.found.uncover):
+                    room = one.width() - 2 * 4
+                    assert one.fontMetrics().horizontalAdvance(one.text()) <= room, (one.text(), width)
+
+
+def test_whatever_is_clicked_the_window_tells_the_truth(lost):
+    """Many random clicks. After each, the list and the lanes must say what the export does."""
+    import random
+
+    rng, file = random.Random(5), lost.file
+
+    def truth():
+        analysis, times, seen = file.analysis, file.analysis.times, {}
+        for time in times:
+            for f in analysis.faces_at(time):
+                seen.setdefault(f.person, {})[time] = is_covered(f, file.layers)
+        for lane in lost.lanes.lanes:
+            real = seen.get(lane.card.person, {})
+            told = {t: part.state == "covered" for part in lane.parts for t in times
+                    if part.start - 1e-6 <= t < part.end - 1e-6}
+            assert told == real
+            values = set(real.values())
+            assert (lane.card.state in ("covered", "check")) == (values == {True})
+            assert (lane.card.state == "visible") == (True not in values)
+            if lane.card.state == "covered":
+                assert all(check.covered is True for check in lost.open_checks if check.person == lane.card.person)
+        assert [layer is lost.panel.face_look.layer for layer in file.layers].count(True) <= 1
+        return {n: dict(v) for n, v in seen.items()}
+
+    start = truth()
+    look = lost.panel.face_look
+
+    def own(person):
+        lost._choose([person])
+        look._choose_scope(True)
+        look._pick_style(rng.choice(["blur", "mosaic", "cover"]))
+        look.controls["opacity"].setValue(rng.choice([0, 100]))
+
+    steps = 0
+    for _ in range(90):
+        person = rng.choice(lost.found.shown)
+        a, b = sorted(rng.uniform(0, 4) for _ in range(2))
+        what = rng.randrange(9)
+        if what == 0:
+            lost._toggle_person(person)
+        elif what in (1, 2):
+            lost._choose([person])
+            lost._choose_part(person, a, b)
+            lost._answer(rng.random() < 0.5)
+        elif what == 3:
+            lost._move_end(person, a, rng.choice(["start", "end"]), b)
+        elif what == 4:
+            lost._next_check()
+            rng.choice([lost._mark_checked, lambda: lost._answer(True), lambda: lost._answer(False)])()
+        elif what == 5:
+            own(person)
+        elif what == 6 and rng.random() < 0.3:
+            lost._join(1, 2)
+        elif what == 7:
+            rng.choice([lost._undo, lost._undo, lost._redo])()
+        else:
+            lost._cover_everyone(rng.random() < 0.7, rng.sample(lost.found.shown, 2))
+        truth()
+        steps = max(steps, len(file.undo))
+    assert steps > 20 and len(file.undo) < 100
+    while file.undo:
+        lost._undo()
+    assert truth() == start and len(file.layers) == 1 and len(lost.found.cards) == 3

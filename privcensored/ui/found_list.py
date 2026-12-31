@@ -15,13 +15,14 @@ from PySide6.QtWidgets import (
 
 from .icons import paint_icon
 from .model import Card
-from .theme import AMBER, EDGE, MUTED, RAISED, TEAL, TEXT_COLOR
+from .theme import AMBER, CHECK, EDGE, MUTED, RAISED, TEAL, TEXT_COLOR
 from .widgets import Segments, button, keep_focus
 
 CARD = Qt.ItemDataRole.UserRole
 ROW, PICTURE = 46, 36
 SIDE = 8  # room on the right that only the scroll bar uses
-STATES = {"covered": ("Covered", "hide"), "visible": ("Visible", "eye")}
+STATES = {"covered": ("Covered", "hide"), "visible": ("Visible", "eye"), "partly": ("Partly", "half"),
+          "check": ("Check", "ask")}
 
 
 def thumb_pixmap(picture: np.ndarray | None, side: int = 96) -> QPixmap:
@@ -36,7 +37,9 @@ def thumb_pixmap(picture: np.ndarray | None, side: int = 96) -> QPixmap:
 
 
 def state_color(card: Card) -> str:
-    return "#c9cfd2" if card.state == "visible" else AMBER if card.body else TEAL
+    if card.state in ("visible", "check"):
+        return "#c9cfd2" if card.state == "visible" else CHECK
+    return AMBER if card.body else TEAL
 
 
 def paint_switch(painter: QPainter, card: Card, right: float, middle: float, hot: bool) -> QRectF:
@@ -58,11 +61,27 @@ def paint_switch(painter: QPainter, card: Card, right: float, middle: float, hot
 
 
 def switch_tip(card: Card) -> str:
+    if card.state == "check":
+        return f"{card.name} is covered, but the app lost it for a moment. Click to look at that moment"
+    if card.state == "partly":
+        return f"{card.name} is covered only in a part of the video. Click to cover all of it (C)"
     if card.state == "covered":
         return f"{card.name} is covered. Click to leave it visible (V)"
     if card.left_out:
         return "The settings on the right leave this kind out. Click to cover it anyway (C)"
     return f"{card.name} is visible. Click to cover it (C)"
+
+
+def paint_name(painter: QPainter, card: Card, room: QRectF) -> None:
+    """The name, and a brush for those with a look of their own."""
+    if card.own:
+        room = room.adjusted(0, 0, -17, 0)
+    painter.setPen(QColor(TEXT_COLOR))
+    name = painter.fontMetrics().elidedText(card.name, Qt.TextElideMode.ElideRight, int(room.width()))
+    painter.drawText(room, Qt.AlignmentFlag.AlignVCenter, name)
+    if card.own:
+        x = room.x() + painter.fontMetrics().horizontalAdvance(name) + 4
+        paint_icon(painter, "own", QRectF(x, room.center().y() - 6.5, 13, 13), AMBER if card.body else TEAL)
 
 
 class _Row(QStyledItemDelegate):
@@ -130,9 +149,7 @@ class _Row(QStyledItemDelegate):
                              painter.fontMetrics().elidedText(second, Qt.TextElideMode.ElideRight, int(room.width())))
             room = room.adjusted(0, 4, 0, -ROW / 2)
         painter.setFont(self.view.font())
-        painter.setPen(QColor(TEXT_COLOR))
-        painter.drawText(room, Qt.AlignmentFlag.AlignVCenter, painter.fontMetrics().elidedText(
-            card.name, Qt.TextElideMode.ElideRight, int(room.width())))
+        paint_name(painter, card, room)
         painter.restore()
 
 
@@ -216,7 +233,7 @@ class _List(QListWidget):
             if item:
                 card = item.data(CARD)
                 text = {"switch": switch_tip(card), "time": "Go to the moment they first appear"}.get(
-                    part, f"{card.name}. Click to see where it is. Hold Ctrl or Shift to choose several")
+                    part, f"{card.name}{', has its own look' if card.own else ''}. Click to see where it is. Hold Ctrl or Shift to choose several")
                 QToolTip.showText(event.globalPos(), text, self)
             return True
         return super().viewportEvent(event)
@@ -325,8 +342,9 @@ class FoundList(QWidget):
                 item.setSelected(card.person in chosen)
         for item, card in zip(self._items(), cards):
             item.setData(CARD, card)
-            words = [card.name, STATES[card.state][0].lower(), card.time and f"seen {card.time}", card.drawn and "drawn"]
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, ", ".join(word for word in words if word))
+            words = [card.name, STATES[card.state][0].lower(), card.time and f"seen {card.time}", card.drawn and "drawn", card.own and "own look"]
+            words = [word for word in words if word]
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, ", ".join(words))
         self.list.blockSignals(False)
         self.list.viewport().update()
         self._name_buttons()
@@ -380,7 +398,8 @@ class FoundList(QWidget):
     def _menu(self, person: int, place) -> None:
         card = next(card for card in self.cards if card.person == person)
         menu = QMenu(self)
-        turn = menu.addAction("Leave visible" if card.state == "covered" else "Cover")
+        covered = card.state in ("covered", "check")
+        turn = menu.addAction("Leave visible" if covered else "Cover")
         remove = menu.addAction("Remove this drawn box") if card.drawn else None
         menu.addSeparator()
         details = menu.addAction("Copy details for a bug report")
@@ -388,7 +407,7 @@ class FoundList(QWidget):
         if picked is None:
             return
         if picked is turn:
-            self.toggled.emit(person)
+            self.cover_wanted.emit(not covered, [person])
         elif picked is remove:
             self.remove_wanted.emit(person)
         elif picked is details:

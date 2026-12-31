@@ -1,6 +1,7 @@
 """The part of the main window that moves through a video and plays it."""
 from __future__ import annotations
 
+from ..effects import is_covered
 from .model import copy_look
 from .player import Player
 
@@ -79,7 +80,7 @@ class Playback:
         try:
             pixels = self.reader.frame_at(time)
         except Exception as error:
-            self._say(f"This part of the video could not be read: {error}", warn=True)
+            self._say(f"This part of the video could not be read: {error}", look="warn")
             return
         self.time = self.reader.position  # the exact frame that is shown
         self._set_frame(pixels, self._find_in_frame(pixels))
@@ -112,9 +113,10 @@ class Playback:
                              self._faces_at(), self.transport.speed.currentData())
         self.player.show_original = self.transport.before.isChecked()
         self.player.frame_ready.connect(self._on_play_frame)
-        self.player.failed.connect(lambda text: self._say(f"Playback stopped: {text}", warn=True))
+        self.player.failed.connect(lambda text: self._say(f"Playback stopped: {text}", look="warn"))
         self.player.finished.connect(self._on_play_end)
         self.transport.show_playing(True)
+        self.told = None
         self._say("Playing the preview without sound. The export keeps the sound.")
         self.player.start()
 
@@ -128,8 +130,10 @@ class Playback:
         if not self.player or self.sender() is not self.player:
             return
         self.time = time
+        self.preview.bare = {f.person for f in faces if not is_covered(f, self.player.layers)}
         self.preview.set_frame(picture, faces, [], False)
         self._show_time(time)
+        self._tell_check()
         self.player.shown()
 
     def _on_play_end(self) -> None:

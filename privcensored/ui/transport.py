@@ -77,7 +77,7 @@ class Transport(QFrame):
 
         self.undo = button(picture="undo", tip="Take back the last change (Ctrl+Z)", name="Undo")
         self.redo = button(picture="redo", tip="Do it again (Ctrl+Shift+Z)", name="Redo")
-        self.reset = button("Reset cover", "reset", "Put the chosen cover back where it was found")
+        self.reset = button(picture="reset", tip="Put the chosen cover back where it was found", name="Reset cover")
         self.before = button("Before", "eye", "Show the picture without covers (B)", checkable=True)
         self.smaller = button(picture="minus", tip="Smaller (-)", name="Zoom out")
         self.fit = button("Fit", tip="Show the whole picture (0)")
@@ -98,9 +98,8 @@ class Transport(QFrame):
         for one in (self.smaller, self.fit, self.larger, self.full):
             bar.addWidget(one)
         bar.addStretch(1)
-        self.words = {self.before: "Before", self.full: "Full screen", self.reset: "Reset cover"}
+        self.full_words = "Full screen"
         self.setMinimumWidth(100)
-        self.reset.hide()
         keep_focus(self)
 
     def show_video(self, on: bool) -> None:
@@ -109,11 +108,6 @@ class Transport(QFrame):
 
     def show_length(self, seconds: float) -> None:
         self.length.setText(f"/ {clock(seconds, True)}")
-
-    def show_reset(self, on: bool) -> None:
-        if on != self.reset.isVisibleTo(self):
-            self.reset.setVisible(on)
-            self._make_room()
 
     def show_playing(self, on: bool) -> None:
         self.play.setText("Pause" if on else "Play")
@@ -125,7 +119,7 @@ class Transport(QFrame):
         self.smaller.setEnabled(zoom > 1)
 
     def show_full(self, on: bool) -> None:
-        self.words[self.full] = "Go back" if on else "Full screen"
+        self.full_words = "Go back" if on else "Full screen"
         self.full.setToolTip("Show everything again (Esc)" if on else "Only the picture (F). Esc goes back")
         self.full.setAccessibleName("Leave full screen" if on else "Full screen")
         self._make_room()
@@ -137,19 +131,19 @@ class Transport(QFrame):
     def _make_room(self) -> None:
         """On a small window some buttons show only their picture, and what is
         left out can still be done with a key or the mouse wheel."""
-        for less in range(6):
-            for one, words in self.words.items():
-                one.setText(words if less < 2 else "")
-                one.setFixedWidth(one.sizeHint().width() if less < 2 else 32)
+        for less in range(7):
+            for one, words, until in ((self.full, self.full_words, 1), (self.before, "Before", 2)):
+                one.setText(words if less < until else "")
+                one.setFixedWidth(one.sizeHint().width() if less < until else 32)
             for one in (self.skip_back, self.skip_next):
-                one.setVisible(less < 1)
-            self.play.setFixedWidth(86 if less < 3 else 76)
-            self.clock.setFixedWidth(74 if less < 3 else 64)
+                one.setVisible(less < 3)
+            self.play.setFixedWidth(86 if less < 4 else 76)
+            self.clock.setFixedWidth(74 if less < 4 else 64)
             for row in (self.video.layout(), self.layout()):
-                row.setSpacing(6 if less < 3 else 4)
-            self.length.setVisible(less < 4)
+                row.setSpacing(6 if less < 4 else 4)
+            self.length.setVisible(less < 5)
             for one in (self.smaller, self.fit, self.larger):
-                one.setVisible(less < 5)
+                one.setVisible(less < 6)
             self.video.layout().invalidate()
             self.video.updateGeometry()
             self.layout().invalidate()

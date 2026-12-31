@@ -108,7 +108,7 @@ class Person:
         found = self.sight or self.order
         return found[0], found[-1]
 
-    @property
+    @cached_property
     def best(self) -> int:
         """The frame where this person is seen most clearly."""
         return max(self.faces, key=lambda i: self.faces[i].score)
@@ -373,15 +373,15 @@ class Analysis:
         face = face or person.faces[person.order[0]]
         return is_covered(replace(face, person=number, enabled=True, forced=number in self.forced or bool(mark)), layers)
 
-    def lane(self, person: int, layers: list[Layer] | None = None) -> list[Part]:
+    def lane(self, person: int, layers: list[Layer] | None = None, checks: list[Check] | None = None) -> list[Part]:
         """What happens with this person over time. Without `layers`, the look is
-        taken to cover everything."""
+        taken to cover everything. `checks` are those to mark in it, all if None."""
         found = self.person(person)
         if not found:
             return []
         checks = [
             tuple(bisect_left(self.times, t - TINY) for t in (check.start, check.end))
-            for check in self.checks(layers) if check.person == person and not check.done
+            for check in (self.checks(layers) if checks is None else checks) if check.person == person and not check.done
         ]
         result: list[Part] = []
         for a, b, face in self._stretches(found, [edge for check in checks for edge in check]):
@@ -531,6 +531,11 @@ class Analysis:
         self._set_marks(number, ())
         self.checked = {n: value for n, value in self.checked.items() if n != number}
 
+    def can_join(self, a: int, b: int) -> bool:
+        """Not if both were seen at the same moment."""
+        one, two = self.person(a), self.person(b)
+        return bool(one and two) and one is not two and same_sort(one.kind, two.kind) and not self._both_seen(one, two)
+
     def join_people(self, a: int, b: int) -> bool:
         """The user says these are the same person. The lower number stays.
 
@@ -539,7 +544,7 @@ class Analysis:
         each keeps its own as a part.
         """
         one, two = self.person(min(a, b)), self.person(max(a, b))
-        if not one or not two or one is two or not same_sort(one.kind, two.kind) or self._both_seen(one, two):
+        if not self.can_join(a, b):
             return False
         whole = self._made_of([*(one.whole or (one,)), *(two.whole or (two,))])
         keep, gone = one.number, two.number

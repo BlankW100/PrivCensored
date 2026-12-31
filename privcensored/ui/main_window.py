@@ -20,7 +20,10 @@ from PySide6.QtWidgets import (
 from .. import __version__, recovery
 from ..body import PARTS
 from ..detector import Face, Nudge
-from ..effects import Layer, apply_layers, face_angle, is_covered, is_moving, layer_areas, points_reliable, split_layers
+from ..effects import (
+    Layer, apply_layers, drop_looks, face_angle, general_layers, is_covered, is_moving, layer_areas, points_reliable,
+    split_layers,
+)
 from ..engine import remember_gpu_test
 from ..media import IMAGE_TYPES, VIDEO_TYPES, VideoReader, expand_paths, shrink
 from ..report import note
@@ -33,6 +36,7 @@ from .icons import DARK, icon
 from .lanes import FIRST_HEIGHT, WhoAndWhen
 from .look_panel import LookPanel
 from .model import KIND_NAMES, MediaFile, copy_look
+from .moments import Moments
 from .options import ModelButton, Options
 from .photo_workers import PhotoFinder, PhotoLoader, Picture, Task
 from .playback import SKIP_SECONDS, Playback
@@ -52,7 +56,7 @@ SAME_CHANGE = 1.0  # seconds in which more of the same change is one step for Un
 LEAST_STAGE = 268  # height the picture and its controls keep when the lanes are made higher
 
 
-class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
+class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PrivCensored")
@@ -133,9 +137,10 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         self.lanes.seek.connect(self._seek)
         self.lanes.grabbed.connect(self._drag_started)
         self.lanes.dropped.connect(self._drag_ended)
-        self.lanes.picked.connect(lambda person: self._choose([person]))
+        self.lanes.picked.connect(self._picked_in_lanes)
         self.lanes.toggled.connect(self._toggle_person)
         self.who.height_changed.connect(self._lanes_changed)
+        self._connect_moments()
 
         self.header, self.left, self.strip = self._header(), self._left(), self._strip()
         top = QHBoxLayout()
@@ -231,8 +236,9 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         box.setSpacing(0)
         self.preview = Preview()
         self.preview.selected_changed.connect(lambda person: self._choose([person] if person >= 0 else []))
-        self.preview.toggled.connect(self._toggle_person)
+        self.preview.toggled.connect(self._toggle_here)
         self.preview.drag_started.connect(self._remember)
+        self.preview.drag_ended.connect(self._faces_changed)
         self.preview.nudged.connect(self._nudge)
         self.preview.box_drawn.connect(self._add_box)
         self.preview.fullscreen_wanted.connect(self._toggle_fullscreen)
@@ -344,6 +350,7 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         signs = {
             "+": lambda: self.preview.zoom_by(1.3), "=": lambda: self.preview.zoom_by(1.3),
             "-": lambda: self.preview.zoom_by(1 / 1.3),
+            "[": lambda: self._part_by_key(False), "]": lambda: self._part_by_key(True),
             ",": lambda: self._step_by_key(-1, again), ".": lambda: self._step_by_key(1, again),
         }
         K = Qt.Key
@@ -359,12 +366,14 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
             K.Key_End: lambda: self._seek(self.reader.duration if video else 0.0),
             K.Key_C: lambda: self._cover_chosen(True),
             K.Key_V: lambda: self._cover_chosen(False),
+            K.Key_N: self._next_check,
+            K.Key_M: self._mark_checked,
             K.Key_D: self.draw_button.click,
             K.Key_B: self.transport.before.click,
             K.Key_0: self.preview.fit,
             K.Key_F: self._toggle_fullscreen,
             K.Key_F11: self._toggle_fullscreen,
-            K.Key_Delete: lambda: self._remove_drawn(self.chosen),
+            K.Key_Delete: lambda: self._remove_key() if self.key else self._remove_drawn(self.chosen),
             K.Key_Escape: self._escape,
         }
         if text == "?":
@@ -380,6 +389,8 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
     def _escape(self) -> None:
         if self.draw_button.isChecked():
             self.draw_button.setChecked(False)
+        elif self.part or self.key:
+            self._clear_marks()
         elif self.full:
             self._toggle_fullscreen()
         else:
@@ -463,7 +474,9 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         if self.reader:
             self.reader.close()
         self.reader = self.file = self.frame_task = None
-        self.chosen = []
+        self.chosen, self.open_checks, self.panel.person = [], [], None
+        self._clear_marks()
+        self.who.show_left(0)
         self.preview.select(-1)
         self.preview.fit()
         self.found.show_everything()
@@ -530,10 +543,12 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         }
         state, percent = "wait", None
         if not file.missing:
+            lanes = file.lanes()
             cards = file.cards()
-            bare = sum(card.state == "visible" for card in cards)
-            state = "bare" if bare or not file.layers else "ready"
-            words = f"Ready. {_count(cards)}" if file.layers else "Nothing is covered"
+            unsure = sum(not check.done for lane in lanes for check in lane.checks)
+            bare = any(card.state in ("visible", "partly") for card in cards)
+            state = "bare" if bare or not file.layers else "check" if unsure else "ready"
+            words = f"Ready. {_count(cards, unsure)}" if file.layers else "Nothing is covered"
         elif any(kind in file.problems for kind in file.missing):
             state, words = "failed", "Search failed"
         else:
@@ -603,7 +618,7 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
             if file is not self.file:
                 file.remember()
                 self.panel.forget(file.layers)
-                file.layers = copy_look(self.file.layers)
+                file.layers = copy_look(general_layers(self.file.layers))
                 self._show_status(file)
         self._search_next()
         self._say(f"All {len(self.media)} files now use this look. You can still change each one.")
@@ -643,6 +658,7 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         if not file.go_back(forward):
             return
         self._look_settled()
+        self._clear_marks()
         if file.layers != before:
             self.panel.show_look(file.layers)
             self._look_changed()
@@ -673,9 +689,20 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         return bool(self.file) and self.file.knows(person)
 
     def _toggle_person(self, person: int) -> None:
+        """The switch in the list or in a lane was clicked."""
+        if self._state_of(person) == "check":  # the question mark: show the moment it is about
+            check = next((c for c in self.open_checks if c.person == person and c.covered is not True), None)
+            if check:
+                self._go_to_check(check)
+        else:
+            self._toggle_here(person)
+
+    def _toggle_here(self, person: int) -> None:
         if self._knows(person):
-            face = self.file.face_of(person)
-            self._cover_everyone(not (face.enabled and self.file.fits(face)), [person])
+            self._cover_everyone(self._state_of(person) in ("visible", "partly"), [person])
+
+    def _state_of(self, person: int) -> str:
+        return next((card.state for card in self.found.cards if card.person == person), "")
 
     def _cover_everyone(self, cover: bool, people: list[int]) -> None:
         """Cover these, or leave them visible."""
@@ -686,22 +713,25 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         for person in people:
             self._cover(person, cover)
         self._faces_changed()
-        if cover and not all(is_covered(self.file.face_of(person), self.file.layers) for person in people):
-            self._say("Nothing is hidden, because the opacity on the right is 0. Raise it.", warn=True)
+        if cover and any(self._state_of(person) == "visible" for person in people):
+            self._say_opacity()
+
+    def _say_opacity(self) -> None:
+        self._say("Nothing is hidden, because the opacity on the right is 0. Raise it.", look="warn")
 
     def _cover(self, person: int, cover: bool) -> None:
         """Cover also what the look leaves out, if that is what was clicked."""
         face = self.file.face_of(person)
         forced = cover and not face.manual and (face.forced or not self.file.fits(face))
         if self.reader:
-            analysis = self.file.analysis
-            analysis.visible = analysis.visible - {person} if cover else analysis.visible | {person}
-            analysis.forced = analysis.forced | {person} if forced else analysis.forced - {person}
+            self.file.analysis.cover(person, cover, forced)
         else:
             self._change_face(person, enabled=cover, forced=forced)
 
     def _cover_chosen(self, cover: bool) -> None:
-        if self.chosen:
+        if self.part:
+            self._answer(cover)
+        elif self.chosen:
             self._cover_everyone(cover, self.chosen)
         elif self.frame is not None:
             self._say("Choose someone first, in the picture or in the list.")
@@ -721,7 +751,10 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
                 self.file.analysis.remove(person)
             else:
                 self.file.faces = [f for f in self.file.faces if f.person != person]
+            if self.file.own_look(person):
+                self.file.layers[:] = drop_looks(self.file.layers, person)
         self._choose([person for person in self.chosen if person not in drawn])
+        self.panel.show_look(self.file.layers)
         self._faces_changed()
 
     def _nudge(self, person: int, region: str, nudge: Nudge) -> None:
@@ -754,15 +787,29 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         self.preview.select(last, self.chosen)
         self.found.choose(self.chosen, last)
         self.lanes.choose(self.chosen)
+        self._show_whose_look()
+        self._clear_marks()
         self._update_tools()
         self._update_info()
+
+    def _show_whose_look(self) -> None:
+        """One chosen person can get a look of their own, on the right."""
+        only = self.chosen[0] if len(self.chosen) == 1 else -1
+        self.panel.show_person(next((card for card in self.found.cards if card.person == only), None))
+
+    def _picked_in_lanes(self, person: int, more: bool) -> None:
+        if more:
+            others = [one for one in self.chosen if one != person]
+            self._choose(others if person in self.chosen else [*others, person])
+        else:
+            self._choose([person])
 
     def _picked(self, people: list[int], last: int) -> None:
         """Chosen in the list. In a video, go to a moment that shows them."""
         people = [person for person in people if self._knows(person)]
         self._choose(people, last if last in people else None)
         if self.reader and len(people) == 1 and not self.player:
-            found = self.file.person(people[0])
+            found = self.file.analysis.person(people[0])
             if self.file.analysis.index_at(self.time) not in found.faces:
                 self._go_to(found.best)
 
@@ -779,7 +826,7 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
     def _go_to_start(self, person: int) -> None:
         if self._knows(person):
             self._choose([person])
-            self._go_to(self.file.person(person).seen[0])
+            self._go_to(self.file.analysis.person(person).seen[0])
 
     def _copy_details(self, person: int) -> None:
         """Numbers only, so a problem can be reported without showing the picture."""
@@ -787,7 +834,7 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
             return
         if self.reader:
             analysis = self.file.analysis
-            lines = [(analysis.times[i], face) for i, face in sorted(self.file.person(person).faces.items())]
+            lines = [(analysis.times[i], face) for i, face in sorted(analysis.person(person).faces.items())]
             lines = lines[:: max(1, len(lines) // 40)]
         else:
             lines = [(0.0, self.file.face_of(person))]
@@ -869,7 +916,7 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
                         for layer in self.file.layers]
                 picture = apply_layers(picture, faces, safe, time)
                 self.panel.badge.setText("Own image is missing")
-                self._say(MISSING_IMAGE, warn=True)
+                self._say(MISSING_IMAGE, look="warn")
         faces = [f for f in faces if self.file.wants(f.kind)] if self.file else []
         self.preview.bare = {f.person for f in faces if not is_covered(f, self.file.layers)}
         self.preview.set_frame(picture, faces, self._covers(faces), self._can_edit())
@@ -879,10 +926,11 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
     def _covers(self, faces: list[Face]) -> list[Cover]:
         """Outlines of what is drawn, for dragging. Layers on one spot share one."""
         covers, seen = [], set()
-        for layer in split_layers(self.file.layers) if self.file else []:
-            if layer.region not in seen:
-                seen.add(layer.region)
-                for face, areas in layer_areas(faces, layer):
+        layers = split_layers(self.file.layers) if self.file else []
+        for layer in layers:
+            for face, areas in layer_areas(faces, layer, layers):
+                if (face.person, layer.region) not in seen:
+                    seen.add((face.person, layer.region))
                     nudge = face.adjust.get(layer.region, Nudge())
                     covers += [Cover(face.person, layer.region, area, nudge) for area in areas]
         return covers
@@ -894,7 +942,10 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
             self.found.show_cards([], "", "")
             self.panel.show_count("")
             return
-        cards, notes = file.cards(), self._search_note(file)
+        lanes, notes = file.lanes(), self._search_note(file)
+        cards = [lane.card for lane in lanes] if self.reader else file.cards()
+        self.open_checks = [check for lane in lanes for check in lane.checks if not check.done]
+        self.open_checks.sort(key=lambda check: (check.start, check.person))
         if not file.layers:
             text = "Nothing to search for. Turn on Faces or 18+ body parts on the right."
         elif notes:
@@ -902,17 +953,18 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         else:
             text = "" if cards else "Nothing was found. Look closely, and draw a box over what was missed."
         self.found.show_cards(cards, f"Found in this {'photo' if file.photo else 'video'}", text)
-        self.panel.show_count("" if not file.layers else _count(cards) if not file.missing else
+        self.panel.show_count("" if not file.layers else _count(cards, len(self.open_checks)) if not file.missing else
                               "The search is not finished yet.")
         known = {card.person for card in cards}
         if not known.issuperset(self.chosen):
             self._choose([person for person in self.chosen if person in known])
         self.preview.names = {card.person: card.name for card in cards}
         if self.reader:
-            if self.player:
-                self.preview.bare = {card.person for card in cards if card.state == "visible"}
-            self.lanes.show_lanes(file.lanes(cards), text)
+            self.lanes.show_lanes(lanes, text)
             self.lanes.choose(self.chosen)
+            self.who.show_left(len(self.open_checks))
+        self._show_whose_look()
+        self._show_tools()
 
     def _search_note(self, file: MediaFile) -> str:
         notes = []
@@ -929,9 +981,10 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
                 notes.append(f"Waiting to search for {what}.")
         return "  ".join(notes)
 
-    def _say(self, text: str, warn: bool = False) -> None:
+    def _say(self, text: str, look: str = "") -> None:
+        """`look` is "warn" for what needs attention, or "check"."""
         self.info.setText(text)
-        restyle(self.info, warn=warn)
+        restyle(self.info, look=look)
 
     def _update_info(self) -> None:
         if self.frame is None:
@@ -942,7 +995,7 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
             self._say("Searching this photo in the background. You can already open other files.")
             return
         if any(image_gone(layer) for layer in file.layers):
-            self._say(MISSING_IMAGE, warn=True)
+            self._say(MISSING_IMAGE, look="warn")
             return
         listed = [face for face in self.faces if file.wants(face.kind)]
         active = sum(is_covered(face, file.layers) for face in listed)
@@ -950,6 +1003,8 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         if self.preview.drawing:
             what = {"face": "face", **PARTS}[self.draw_kind].lower()
             self._say(f"Drag a box over the missed {what}. Esc stops.")
+        elif self.reader and (check := self._check_here()):
+            self._say_check(check)
         elif self._can_edit() and any(face.person == self.preview.selected for face in listed):
             text = "Drag the cover to move it, a square to resize it, or the round handle to turn it."
             if self.reader:
@@ -958,13 +1013,13 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
                 text = "This one stays visible. Press C or click its switch to cover it."
             self._say(text)
         elif self.reader and file.missing:
-            self._say("This video is still searched. Until that is done, covers can be missing.", warn=True)
+            self._say("This video is still searched. Until that is done, covers can be missing.", look="warn")
         elif self.reader:
             self._say(f"{active} covered{rest} in this frame. Play the whole video before you share it.",
-                      warn=not active)
+                      look="" if active else "warn")
         else:
             self._say(f"{active} covered{rest}. Click a face to adjust its cover, or double-click to uncover it.",
-                      warn=not active)
+                      look="" if active else "warn")
 
     def _update_tools(self) -> None:
         self._changed()  # called after everything the user does
@@ -975,7 +1030,7 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         moved = False
         if free and self._can_edit() and person >= 0 and file.knows(person):
             moved = person in file.analysis.adjust if self.reader else bool(file.face_of(person).adjust)
-        bar.show_reset(moved)
+        bar.reset.setEnabled(moved)
 
     def _update_state(self, info: bool = True) -> None:
         busy = self.worker is not None
@@ -990,6 +1045,8 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         self.remove_button.setEnabled(bool(self.media) and not busy)
         if not self.media:
             self.files_text.setText("")
+        for one in (self.how_much, self.sensitivity):
+            one.setEnabled(self.file is not None)
         self.search_page.again.setEnabled(self.file is not None and not busy)
         self.panel.everywhere.setEnabled(len(self.media) > 1)
         self.export_button.setText("Cancel" if busy else "Export")
@@ -1050,10 +1107,15 @@ class MainWindow(Searches, Playback, Exporting, Session, QMainWindow):
         event.accept()
 
 
-def _count(cards) -> str:
+def _count(cards, unsure: int = 0) -> str:
     """Such as "3 covered, 1 visible."."""
     if not cards:
         return "Nothing was found."
-    bare = sum(card.state == "visible" for card in cards)
-    covered = len(cards) - bare
-    return ", ".join(part for part in (covered and f"{covered} covered", bare and f"{bare} visible") if part) + "."
+    states = [card.state for card in cards]
+    bare, partly = states.count("visible"), states.count("partly")
+    covered = len(cards) - bare - partly
+    counts = (covered, "covered"), (partly, "partly covered"), (bare, "visible")
+    text = ", ".join(f"{count} {word}" for count, word in counts if count) + "."
+    if unsure:
+        text += " One moment to check." if unsure == 1 else f" {unsure} moments to check."
+    return text

@@ -54,6 +54,7 @@ class Preview(QWidget):
     selected_changed = Signal(int)  # person, or -1
     toggled = Signal(int)
     drag_started = Signal()
+    drag_ended = Signal()
     nudged = Signal(int, str, object)  # person, region, Nudge
     box_drawn = Signal(float, float, float, float)
     fullscreen_wanted = Signal()
@@ -392,7 +393,9 @@ class Preview(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, _event):
-        self._drag = None
+        drag, self._drag = self._drag, None
+        if drag and drag.moved:
+            self.drag_ended.emit()
         if self._pan:
             self._pan = None
             self.unsetCursor()

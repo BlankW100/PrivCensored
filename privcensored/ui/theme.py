@@ -25,7 +25,8 @@ QLabel#title { font-size: 15px; font-weight: 700; }
 QLabel#heading { font-weight: 600; color: #ffffff; }
 QLabel#hint { color: @MUTED; font-size: 12px; }
 QLabel#info { color: #c3c9cc; padding: 5px 14px; }
-QLabel#info[warn="true"] { color: @AMBER; }
+QLabel#info[look="warn"] { color: @AMBER; }
+QLabel#info[look="check"] { color: @CHECK; font-weight: 600; }
 QLabel#badge { color: #ffffff; border-radius: 6px; padding: 5px; font-weight: 600; }
 QLabel#sectiontitle { font-size: 15px; font-weight: 700; }
 QLabel#sectiontitle[kind="face"], QLabel#keygroup { color: @TEAL; }
@@ -45,6 +46,9 @@ QPushButton#primary { background: #35b8a6; border-color: #35b8a6; font-weight: 7
 QPushButton#primary:hover { background: #48cab8; }
 QPushButton#primary:focus { border-color: #ffffff; }
 QPushButton#primary:disabled { background: #2a2e32; border-color: @EDGE; color: #737b80; }
+QPushButton#check { background: @CHECK; border-color: @CHECK; color: #221c00; font-weight: 700; }
+QPushButton#check:hover { background: #ffe27c; }
+QPushButton#check:focus { border-color: #ffffff; }
 QPushButton#tight { padding: 0 3px; }
 QPushButton#flat { background: transparent; border-color: transparent; padding: 0 6px; font-weight: 600; }
 QPushButton#flat:hover { background: #2b3033; }
@@ -125,7 +129,7 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
 QToolTip { background: #e6e8e9; color: #17191b; border: 0; padding: 4px 6px; }
 """
 for _name, _color in {"@BACK": BACK, "@DEEP": DEEP, "@RAISED": RAISED, "@LINE": LINE, "@EDGE": EDGE,
-                      "@TEXT": TEXT_COLOR, "@MUTED": MUTED, "@TEAL": TEAL, "@AMBER": AMBER}.items():
+                      "@TEXT": TEXT_COLOR, "@MUTED": MUTED, "@TEAL": TEAL, "@AMBER": AMBER, "@CHECK": CHECK}.items():
     STYLE = STYLE.replace(_name, _color)
 
 

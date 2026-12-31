@@ -1007,11 +1007,13 @@ def window(monkeypatch, tmp_path):
     """The real window, with a finder that finds nothing by itself."""
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
 
     from privcensored.ui import main_window
 
     app = QApplication.instance() or QApplication([])
+    QSettings().clear()  # an earlier test may have changed them
     monkeypatch.setattr(main_window.PhotoFinder, "ask", lambda self, tasks: None)
     window = main_window.MainWindow()
     window.app = app

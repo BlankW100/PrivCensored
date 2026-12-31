@@ -36,7 +36,7 @@ class FileInfo:
     """What the strip shows of one file."""
 
     path: Path
-    state: str = "wait"  # "wait", "ready", "bare" (something stays visible) or "failed"
+    state: str = "wait"  # "wait", "ready", "bare" (something stays visible), "check" or "failed"
     percent: int | None = None  # while a video is searched
     words: str = ""  # the same for the tooltip and for screen readers
     length: float | None = None
@@ -148,7 +148,7 @@ class _Cell(QStyledItemDelegate):
                 painter.fillRect(QRectF(view.x(), view.bottom() - 3, view.width() * info.percent / 100, 3),
                                  QColor(TEAL))
         else:
-            picture, color = {"ready": ("ok", TEAL), "bare": ("eye", AMBER), "failed": ("warn", CHECK)}[info.state]
+            picture, color = {"ready": ("ok", TEAL), "bare": ("eye", AMBER), "check": ("ask", CHECK), "failed": ("warn", CHECK)}[info.state]
             paint_icon(painter, picture, QRectF(foot.right() - 14, foot.center().y() - 7, 14, 14), color)
             used = 20
         painter.setPen(QColor(TEXT_COLOR))

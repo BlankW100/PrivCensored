@@ -60,6 +60,7 @@ class AnalysisWorker(_Worker):
         self.result = search_video(
             self.path, self.kind, self.threshold, self.setup, self._report, self.isInterruptionRequested
         )
+        self.result.checks()  # slow the first time for long videos, so not in the window
         self.ready.emit(self.result)
 
 

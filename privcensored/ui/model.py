@@ -9,12 +9,15 @@ import numpy as np
 
 from ..body import PARTS
 from ..detector import Face
-from ..effects import EFFECTS, REGIONS, Layer, is_covered, layer_covers, wants_body, wants_faces
+from ..effects import (
+    EFFECTS, REGIONS, Layer, general_layers, is_covered, layers_for, person_layer, wants_body, wants_faces,
+)
 from ..media import is_image
-from ..tracking import Analysis
+from ..tracking import Analysis, Check, Part
 
 DEFAULT_SENSITIVITY = 40
 KIND_NAMES = {"face": "Faces", "body": "18+"}
+STYLE_NAMES = {**EFFECTS, "cover": "Bar", "image": "Image"}
 UNDO_STEPS = 100
 
 
@@ -61,28 +64,28 @@ class Card:
     name: str
     kind: str
     thumb: np.ndarray | None  # BGR
-    state: str  # "covered" or "visible", as it will be in the export
+    # As it will be in the export: "covered", "visible" or "partly". "check" is
+    # covered too, but there is a moment where the app may have missed them.
+    state: str
     drawn: bool = False
+    own: bool = False  # has a look of their own
     left_out: bool = False  # the look does not cover this kind
     time: str = ""  # videos: when they are seen, such as "0:02 - 0:05"
+    style: str = ""  # the effect that covers them
 
     @property
     def body(self) -> bool:
         return self.kind != "face"
 
 
-class Span(NamedTuple):
-    """A piece of a lane, in seconds."""
-
-    start: float
-    end: float
-    state: str  # as in Card
-
-
 @dataclass
 class Lane:
+    """Videos: when someone is there and covered or not, in seconds."""
+
     card: Card
-    parts: list[Span]
+    parts: list[Part]
+    checks: list[Check]
+    keys: list[float]  # where the cover was moved by hand
 
 
 @dataclass
@@ -100,7 +103,7 @@ class MediaFile:
     redo: list[Step] = field(default_factory=list)
     round: int = 0  # photos: goes up with every new search
     pictures: int = 0  # goes up when the small picture has to be made again
-    _seen: dict[int, tuple] = field(default_factory=dict, repr=False)
+    _made: tuple | None = field(default=None, repr=False)  # see `lanes`
 
     @property
     def photo(self) -> bool:
@@ -130,8 +133,9 @@ class MediaFile:
     @property
     def look(self) -> str:
         """The look in words."""
-        names = (f"{REGIONS[l.region]} {EFFECTS[l.effect].split(' (')[0].lower()}" for l in self.layers)
-        return " + ".join(names) or "No censoring"
+        names = (f"{REGIONS[l.region]} {EFFECTS[l.effect].split(' (')[0].lower()}" for l in general_layers(self.layers))
+        own = len({layer.person for layer in self.layers} - {None})
+        return (" + ".join(names) or "No censoring") + (f", {own} own look{'s' if own > 1 else ''}" if own else "")
 
     # --- undo and redo ---
 
@@ -167,69 +171,85 @@ class MediaFile:
 
     def fits(self, face: Face) -> bool:
         """Does the look cover this kind?"""
-        return any(layer_covers(layer, face) for layer in self.layers)
+        return bool(layers_for(self.layers, face))
+
+    def own_look(self, person: int) -> bool:
+        return any(layer.person == person for layer in self.layers)
 
     def knows(self, person: int) -> bool:
         if self.photo:
             return any(face.person == person for face in self.faces)
-        return bool(self.analysis) and any(p.number == person for p in self.analysis.people)
-
-    def person(self, number: int):
-        """Videos: the tracked person."""
-        return next(p for p in self.analysis.people if p.number == number)
+        return bool(self.analysis) and self.analysis.person(person) is not None
 
     def face_of(self, person: int) -> Face:
         """This person as a face, with the user's choices."""
         if self.photo:
             return next(f for f in self.faces if f.person == person)
-        found = self.person(person)
+        found = self.analysis.person(person)
         return replace(next(iter(found.faces.values())), person=person, manual=found.drawn,
                        enabled=person not in self.analysis.visible, forced=person in self.analysis.forced)
 
+    def _numbers(self) -> dict[int, int]:
+        """Person -> the number in the name. Joining two people changes no other name."""
+        if self.photo:
+            found = [(face.person, face.kind) for face in self.faces]
+        else:
+            found = [(one.number, one.kind) for p in self.analysis.people for one in p.whole or (p,)]
+        numbers, count = {}, {}
+        for person, kind in sorted(found):
+            numbers[person] = count[kind] = count.get(kind, 0) + 1
+        return numbers
+
+    def _card(self, face: Face, thumb, number: int) -> Card:
+        name = f"Face {number}" if face.kind == "face" else PARTS[face.kind] + (f" {number}" if number > 1 else "")
+        layer = person_layer(self.layers, face)
+        return Card(face.person, name, face.kind, thumb, "covered" if is_covered(face, self.layers) else "visible",
+                    face.manual, self.own_look(face.person), layer is None, style=layer.effect if layer else "")
+
     def cards(self) -> list[Card]:
         """Everyone the look is about, faces first."""
-        if self.photo:
-            found = [(f, f.manual, self.thumbs.get(f.person)) for f in self.faces]
-        elif self.analysis:
-            found = [(self.face_of(p.number), p.drawn, p.thumb) for p in self.analysis.people]
-        else:
-            return []
-        cards, count = [], {}
-        for face, drawn, thumb in sorted(found, key=lambda item: item[0].kind != "face"):
-            count[face.kind] = n = count.get(face.kind, 0) + 1
-            if self.wants(face.kind):
-                name = f"Face {n}" if face.kind == "face" else PARTS[face.kind] + (f" {n}" if n > 1 else "")
-                state = "covered" if is_covered(face, self.layers) else "visible"
-                cards.append(Card(face.person, name, face.kind, thumb, state, drawn, not self.fits(face),
-                                  "" if self.photo else self._when(face.person)))
-        return cards
+        if not self.photo:
+            return [lane.card for lane in self.lanes()]
+        numbers = self._numbers()
+        return [self._card(face, self.thumbs.get(face.person), numbers[face.person])
+                for face in sorted(self.faces, key=lambda face: face.kind != "face") if self.wants(face.kind)]
 
-    def _facts(self, number: int) -> tuple:
-        """(faces, seen, runs of frames), kept because long videos have many frames."""
-        person = self.person(number)
-        known = self._seen.get(number)
-        if not known or known[0] is not person.faces:
-            frames = np.sort(np.fromiter(person.faces, int, len(person.faces)))
-            breaks = np.flatnonzero(np.diff(frames) > 1)
-            runs = list(zip(frames[[0, *(breaks + 1)]].tolist(), frames[[*breaks, -1]].tolist()))
-            known = self._seen[number] = person.faces, person.seen, runs
-        return known
-
-    def _when(self, number: int) -> str:
-        start, end = (clock(self.analysis.times[i]) for i in self._facts(number)[1])
-        return start if start == end else f"{start} - {end}"
-
-    def lanes(self, cards: list[Card]) -> list[Lane]:
-        """Videos: when each of these is there, and covered or not."""
+    def checks(self) -> list[Check]:
+        """Videos: the moments the user should look at."""
         if not self.analysis:
             return []
-        times = self.analysis.times
-        after = [*times[1:2], times[-1] + (times[-1] - times[0]) / max(1, len(times) - 1)][-1]
+        kinds = {p.number: p.kind for p in self.analysis.people}
+        return [check for check in self.analysis.checks(self.layers) if self.wants(kinds[check.person])]
 
-        def end(frame: int) -> float:
-            return times[frame + 1] if frame + 1 < len(times) else after
+    def lanes(self) -> list[Lane]:
+        """Videos: the cards with what happens over time. Made only once after a change."""
+        a = self.analysis
+        if not a:
+            return []
+        # These are only ever replaced, never changed in place. Pictures can come later.
+        now = [a, a.people, a.visible, a.forced, a.adjust, a.parts, a.checked, *(p.thumb for p in a.people)]
+        if self._made and self._made[1] == self.layers and len(now) == len(self._made[0]) and all(
+                one is two for one, two in zip(now, self._made[0])):
+            return self._made[2]
+        lanes = self._make_lanes()
+        self._made = now, copy_look(self.layers), lanes
+        return lanes
 
-        return [
-            Lane(card, [Span(times[a], end(b), card.state) for a, b in self._facts(card.person)[2]])
-            for card in cards
-        ]
+    def _make_lanes(self) -> list[Lane]:
+        lanes, numbers, checks = [], self._numbers(), self.checks()
+        for person in sorted(self.analysis.people, key=lambda p: p.kind != "face"):
+            if not self.wants(person.kind):
+                continue
+            card = self._card(self.face_of(person.number), person.thumb, numbers[person.number])
+            mine = [check for check in checks if check.person == person.number]
+            parts = self.analysis.lane(person.number, self.layers, [])
+            states = {part.state for part in parts}
+            if states == {"covered"}:
+                bare = any(not check.done and check.covered is not True for check in mine)
+                card.state = "check" if bare else "covered"
+            else:
+                card.state = "partly" if "covered" in states else "visible"
+            start, end = (clock(self.analysis.times[i]) for i in person.seen)
+            card.time = start if start == end else f"{start} - {end}"
+            lanes.append(Lane(card, parts, mine, self.analysis.keys(person.number)))
+        return lanes

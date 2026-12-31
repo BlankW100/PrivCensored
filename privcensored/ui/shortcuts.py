@@ -10,7 +10,7 @@ GROUPS = {
         ("V", "Leave it visible"),
         ("D", "Draw a missed one"),
         ("B", "Before, without covers"),
-        ("Delete", "Remove a box that you drew"),
+        ("Delete", "Remove a box that you drew, or a diamond"),
         ("Up  Down", "The one above or below in the list"),
         ("Ctrl+A", "Choose all in the list"),
         ("Esc", "Choose nothing, or go back"),
@@ -20,6 +20,9 @@ GROUPS = {
         ("Left  Right", "5 seconds back or forward"),
         (",  .", "One frame back or forward"),
         ("Home  End", "Start or end"),
+        ("N", "Next moment to check"),
+        ("M", "Mark it as checked"),
+        ("[  ]", "Part of a lane starts here, ends here"),
         ("Ctrl+Scroll", "Zoom the timeline, with the mouse on it"),
     ],
     "Picture": [
