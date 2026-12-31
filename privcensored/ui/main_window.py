@@ -1085,8 +1085,9 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         if not self.full:
             self.settings.setValue("window", self.saveGeometry())
         self.hide()  # the rest can take a moment
-        self.save_timer.stop()
-        self.strip_timer.stop()
+        for timer in (self.save_timer, self.render_timer, self.seek_timer, self.detect_timer, self.strip_timer,
+                      self.glitch_timer):
+            timer.stop()  # or they would start a thread again
         for worker in (self.saver, self.thumbs, self.strip_painter, self.loader, self.finder):
             if worker:
                 worker.end()

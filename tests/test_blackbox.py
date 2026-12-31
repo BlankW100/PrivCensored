@@ -181,3 +181,15 @@ def test_an_export_does_not_bring_back_an_old_search(video):
     video._keep_searched(file.path, "face", found)
     video.worker = None
     assert still is None and file.analysis is not None
+
+
+def test_space_does_not_press_a_button_that_was_left_with_the_mouse(window, tmp_path, face):
+    from test_window import show
+
+    two_faces(window, tmp_path, face)
+    window.resize(1440, 900)
+    show(window)
+    window.found.uncover.setFocus(Qt.FocusReason.TabFocusReason)
+    QTest.mouseClick(window.transport.before, LEFT)
+    QTest.keyClick(window.app.focusWidget() or window, Qt.Key.Key_Space)
+    assert cards(window) == {1: "covered", 2: "covered"}

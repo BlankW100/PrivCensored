@@ -27,9 +27,12 @@ class _ButtonKeys(QObject):
     arrows move through the video or the list, so the window gets them.
     Clicking a button ends typing, though the button does not take the keyboard."""
 
-    def eventFilter(self, _button, event) -> bool:
+    def eventFilter(self, button, event) -> bool:
         if event.type() == QEvent.Type.MouseButtonPress:
             finish_typing()
+            before = QApplication.focusWidget()
+            if isinstance(before, QAbstractButton) and before is not button:
+                before.clearFocus()  # reached with Tab earlier, and Space would still press it
         if event.type() == QEvent.Type.KeyPress and event.key() in ARROWS:
             event.ignore()
             return True
