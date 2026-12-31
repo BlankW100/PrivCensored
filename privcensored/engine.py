@@ -28,6 +28,9 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from .power import no_crash_dumps
+from .report import note
+
 MODELS = Path(__file__).parent / "models"
 GPU_PROVIDER = "DmlExecutionProvider"
 # A laptop often has two graphics chips. Try to get the fast one first. The last
@@ -141,20 +144,17 @@ class _FastModel:
 
 
 class _CardModel:
-    """One model on the graphics card, shared by all searches, one at a time."""
+    """One model on the graphics card. Only for the helper process, see `Card`."""
 
-    _loaded: dict[str, _CardModel] = {}
-
-    def __init__(self, name: str, card: int):
-        self.lock = threading.Lock()
-        if "openvino" in CARDS[card]:
+    def __init__(self, name: str, card: dict):
+        if "openvino" in card:
             openvino = _load_openvino()
             if openvino is None:
                 raise RuntimeError("OpenVINO is not installed")
             core = openvino.Core()
-            request = core.compile_model(core.read_model(MODELS / name), CARDS[card]["openvino"]).create_infer_request()
+            request = core.compile_model(core.read_model(MODELS / name), card["openvino"]).create_infer_request()
             count = len(request.model_outputs)
-            self._run = lambda blob: [np.array(request.infer([blob])[i]) for i in range(count)]
+            self.run = lambda blob: [np.array(request.infer([blob])[i]) for i in range(count)]
             return
         import onnxruntime as ort
 
@@ -164,22 +164,126 @@ class _CardModel:
         options.enable_mem_pattern = False  # DirectML needs these two
         options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         session = ort.InferenceSession(
-            str(MODELS / name), options, providers=[(GPU_PROVIDER, CARDS[card]), "CPUExecutionProvider"]
+            str(MODELS / name), options, providers=[(GPU_PROVIDER, card), "CPUExecutionProvider"]
         )
         if GPU_PROVIDER not in session.get_providers():
             raise RuntimeError("it could not be started")
-        self._run = lambda blob: session.run(None, {session.get_inputs()[0].name: blob})
+        self.run = lambda blob: session.run(None, {session.get_inputs()[0].name: blob})
 
-    def run(self, blob: np.ndarray):
-        with self.lock:
-            return self._run(blob)
 
-    @classmethod
-    def get(cls, name: str, card: int) -> _CardModel:
-        with _lock:
-            if name not in cls._loaded:
-                cls._loaded[name] = cls(name, card)
-            return cls._loaded[name]
+class Card:
+    """The graphics card, for all searches together.
+
+    It works in a process of its own. A driver can hang or crash, and inside the
+    app that would freeze the window or end the program. Here only the helper
+    ends, and the processor takes over. Pictures reach it through a pipe, so
+    nothing is written to the disk.
+    """
+
+    def __init__(self, card: dict):
+        self._card = card
+        self._free = threading.Lock()  # one picture at a time, also while loading
+        self._process: subprocess.Popen | None = None
+        self._loaded: set[str] = set()
+        self.failed = False
+
+    def run(self, name: str, blob: np.ndarray) -> list[np.ndarray] | None:
+        """None if the card is busy or does not work. Then the caller uses the
+        processor, which is faster than waiting."""
+        if self.failed or not self._free.acquire(blocking=False):
+            return None
+        try:
+            return self._ask(name, blob)
+        except Exception as error:
+            self.failed = True
+            note(f"graphics card stopped ({type(error).__name__}: {error}), using the processor")
+            if self._process:
+                self._process.kill()
+            return None
+        finally:
+            self._free.release()
+
+    def _ask(self, name: str, blob: np.ndarray) -> list[np.ndarray]:
+        if self._process is None:
+            self._process = _start_helper("serve", json.dumps(self._card), stdin=subprocess.PIPE)
+        # The first picture includes loading. A driver can hang forever.
+        limit = threading.Timer(20 if name in self._loaded else 120, self._process.kill)
+        limit.start()
+        try:
+            _send(self._process.stdin, {"model": name}, [blob])
+            answer, arrays = _receive(self._process.stdout)
+        finally:
+            limit.cancel()
+        if "error" in answer:
+            raise RuntimeError(answer["error"])
+        self._loaded.add(name)
+        return arrays
+
+    def close(self) -> None:
+        self.failed = True
+        if self._process:
+            self._process.kill()
+
+
+_cards: dict[int, Card] = {}
+
+
+def _the_card(number: int) -> Card:
+    with _lock:
+        if number not in _cards:
+            _cards[number] = Card(CARDS[number])
+        return _cards[number]
+
+
+def _start_helper(*arguments: str, **pipes) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-m", "privcensored.engine", *arguments], cwd=Path(__file__).parent.parent,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        **pipes,
+    )
+
+
+def _send(pipe, message: dict, arrays: list[np.ndarray] = ()) -> None:
+    arrays = [np.ascontiguousarray(array) for array in arrays]
+    head = json.dumps({**message, "arrays": [(array.shape, array.dtype.str) for array in arrays]}).encode()
+    pipe.write(len(head).to_bytes(4, "little") + head)
+    for array in arrays:
+        pipe.write(array.data)
+    pipe.flush()
+
+
+def _receive(pipe) -> tuple[dict, list[np.ndarray]]:
+    def exactly(size: int) -> bytes:
+        data = pipe.read(size)
+        if len(data) < size:
+            raise EOFError("the other process ended")
+        return data
+
+    message = json.loads(exactly(int.from_bytes(exactly(4), "little")))
+    return message, [
+        np.frombuffer(bytearray(exactly(int(np.prod(shape)) * np.dtype(kind).itemsize)), kind).reshape(shape)
+        for shape, kind in message.pop("arrays")
+    ]
+
+
+def _serve(card: dict) -> None:
+    """The helper process: answers until the app closes the pipe."""
+    no_crash_dumps()  # there are pictures in its memory
+    answers = os.fdopen(os.dup(1), "wb")
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # drivers print things
+    models: dict[str, _CardModel] = {}
+    while True:
+        try:
+            message, (blob,) = _receive(sys.stdin.buffer)
+        except EOFError:
+            return
+        try:
+            name = message["model"]
+            if name not in models:
+                models[name] = _CardModel(name, card)
+            _send(answers, {}, models[name].run(blob))
+        except Exception as error:
+            _send(answers, {"error": f"{type(error).__name__}: {error}"[:200]})
 
 
 class Net:
@@ -189,12 +293,7 @@ class Net:
         self._name = name
         self._cpu = None
         self._fast = _FastModel.get(name, streams)
-        self._card = None
-        if gpu and (test := gpu_test()).usable:
-            try:
-                self._card = _CardModel.get(name, test.card)
-            except Exception:
-                pass  # keep going on the processor
+        self._card = _the_card(test.card) if gpu and (test := gpu_test()).usable else None
 
     @property
     def parallel(self) -> bool:
@@ -205,10 +304,9 @@ class Net:
         """`whole` marks full pictures. Small crops change size all the time,
         which graphics cards are slow at, so those stay on the processor."""
         if self._card and whole:
-            try:
-                return self._card.run(blob)
-            except Exception:  # for example the driver was reset
-                self._card = None
+            result = self._card.run(self._name, blob)
+            if result is not None:
+                return result
         if self._fast:
             try:
                 return self._fast.run(blob)
@@ -249,16 +347,15 @@ def remember_gpu_test(card: int) -> None:
 def forget_gpu_test() -> None:
     global _result
     _result = None
+    with _lock:
+        while _cards:  # the user tries again, so also one that failed
+            _cards.popitem()[1].close()
 
 
 def _ask_other_process(progress) -> GpuTest:
     failed = GpuTest(False, "The graphics card test did not finish, so the processor is used.")
     try:
-        process = subprocess.Popen(
-            [sys.executable, "-m", "privcensored.engine"], cwd=Path(__file__).parent.parent,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        process = _start_helper("test", stdin=subprocess.DEVNULL, text=True)
     except OSError:
         return failed
     limit = threading.Timer(180, process.kill)  # a driver can hang
@@ -315,7 +412,7 @@ def _test_here(progress=lambda _done, _text: None) -> GpuTest:
         done, text = per_part * (card + 1) - 1, f"Trying graphics option {card + 1} of {len(CARDS)}"
         step()
         try:
-            model = _CardModel(name, card)
+            model = _CardModel(name, CARDS[card])
             step()
             ms, result = _time(model.run, blob, step)
         except Exception as error:
@@ -337,5 +434,8 @@ def _test_here(progress=lambda _done, _text: None) -> GpuTest:
 
 
 if __name__ == "__main__":
-    answer = _test_here(lambda done, text: print(json.dumps({"done": done, "text": text}), flush=True))
-    print(json.dumps(asdict(answer)), flush=True)
+    if sys.argv[1] == "serve":
+        _serve(json.loads(sys.argv[2]))
+    else:
+        answer = _test_here(lambda done, text: print(json.dumps({"done": done, "text": text}), flush=True))
+        print(json.dumps(asdict(answer)), flush=True)

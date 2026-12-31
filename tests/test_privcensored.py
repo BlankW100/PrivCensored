@@ -775,17 +775,64 @@ def test_power_levels():
     assert [searches_for(n) for n in (1, 4, 8, 16)] == [1, 2, 3, 4]
 
 
-def test_no_graphics_card_falls_back_to_the_processor(monkeypatch):
+@pytest.fixture
+def card(monkeypatch):
+    """The real helper process. Without a graphics card it calculates on the processor."""
     from privcensored import engine
 
-    monkeypatch.setattr(engine, "_result", engine.GpuTest(True, "pretend"))
+    monkeypatch.setattr(engine, "_result", engine.GpuTest(True, "pretend", 0))
+    monkeypatch.setattr(engine, "CARDS", ({"openvino": "CPU"},))
+    monkeypatch.setattr(engine, "_cards", {})
+    yield engine
+    for one in engine._cards.values():
+        one.close()
 
-    def broken(*_):
-        raise RuntimeError("no card")
 
-    monkeypatch.setattr(engine._CardModel, "get", broken)
-    blob = np.zeros((1, 3, 64, 64), np.float32)
-    assert len(engine.Net("centerface.onnx", gpu=True).run(blob, whole=True)) == 4
+def test_the_graphics_card_works_in_its_own_process(card):
+    blob, right = card.reference("nudenet_640m")
+    net = card.Net("nudenet_640m.onnx", gpu=True)
+    helper = net._card
+    assert np.abs(card.summary(net.run(blob, whole=True)) - right).max() < 0.05
+    assert helper._process.poll() is None and not helper.failed and helper._loaded == {"nudenet_640m.onnx"}
+    assert card.Net("centerface.onnx", gpu=True)._card is helper, "one helper for all searches"
+    small = np.zeros((1, 3, 640, 640), np.float32)
+    assert len(card.Net("centerface.onnx", gpu=True).run(small, whole=True)) == 4
+
+
+def test_a_crashing_graphics_driver_does_not_stop_a_search(card):
+    blob, right = card.reference("nudenet_640m")
+    net = card.Net("nudenet_640m.onnx", gpu=True)
+    net.run(blob, whole=True)
+    net._card._process.kill()
+    assert np.abs(card.summary(net.run(blob, whole=True)) - right).max() < 0.15
+    assert net._card.failed and card.Net("nudenet_320n.onnx", gpu=True)._card.failed, "not tried again and again"
+    card.forget_gpu_test()  # the user turns it on again
+    assert not card._cards
+
+
+def test_no_graphics_card_falls_back_to_the_processor(card, monkeypatch):
+    monkeypatch.setattr(card, "CARDS", ({"openvino": "NO SUCH CARD"},))
+    net = card.Net("centerface.onnx", gpu=True)
+    assert len(net.run(np.zeros((1, 3, 64, 64), np.float32), whole=True)) == 4 and net._card.failed
+
+
+def test_searches_do_not_wait_for_a_busy_or_stuck_graphics_card(card):
+    import time
+
+    net = card.Net("centerface.onnx", gpu=True)
+    blob = np.zeros((1, 3, 640, 640), np.float32)
+    with net._card._free:  # another search is loading a model
+        start = time.perf_counter()
+        assert net._card.run("centerface.onnx", blob) is None and time.perf_counter() - start < 0.05
+        assert len(net.run(blob, whole=True)) == 4
+
+
+def test_the_helper_ends_with_the_app(card):
+    net = card.Net("centerface.onnx", gpu=True)
+    net.run(np.zeros((1, 3, 640, 640), np.float32), whole=True)
+    process = net._card._process
+    process.stdin.close()  # what happens when the app is gone
+    assert process.wait(10) == 0
 
 
 def test_body_parts_need_to_be_seen_from_several_distances(monkeypatch):
