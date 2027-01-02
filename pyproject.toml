@@ -19,7 +19,7 @@ privcensored = "privcensored.__main__:main"
 packages = ["privcensored", "privcensored.ui"]
 
 [tool.setuptools.package-data]
-privcensored = ["models/*", "emoji/*"]
+privcensored = ["models/*", "emoji/*", "icon.ico"]
 
 [tool.setuptools.dynamic]
 version = { attr = "privcensored.__version__" }

@@ -18,6 +18,7 @@ happens on your own PC: no account, no upload, no internet.
 - Covers everyone, or leaves the people you choose visible.
 - Lets you move, resize, add or remove any cover by hand.
 - Saves photos as PNG or JPEG, and videos as MP4, MOV or GIF.
+- **Live camera (new, still being tested):** covers your face while you record, stream or call.
 - Removes hidden data such as location and date. Your original files are never changed.
 
 No app finds everything, so **check each export before you share it.**
@@ -31,6 +32,21 @@ No app finds everything, so **check each export before you share it.**
 
 The first start downloads the libraries into the folder `.runtime`. After that it works offline.
 `start.py` is new and still being tested. On Windows you can also double-click `run.bat`.
+
+## Live camera
+
+![The live camera page: a painting with the face covered, and three places the picture can go](docs/live.jpg)
+
+Press **Live camera** at the top, then **Turn camera on**. Send the covered picture to:
+
+- **Recording:** an MP4 on your PC, without sound for now.
+- **Window for OBS:** a clean window to capture in OBS, also together with a Live2D avatar.
+- **Virtual camera:** a webcam for Zoom, Discord and browsers. Needs [OBS Studio](https://obsproject.com) on
+  Windows, or v4l2loopback on Linux. On a Mac it works through OBS.
+
+The picture is about 0.8 seconds late, so a cover is there before the face is. If no face is found,
+others see a plain card. Press **H** to hide everything at once. Very fast movement can still slip
+through, so try it alone before you go live.
 
 ## Examples
 

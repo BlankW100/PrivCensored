@@ -29,7 +29,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q linux-headers-$(uname -r) linux-modules-extra-$(uname -r) | tail -2
+          sudo apt-get install -y -q linux-headers-$(uname -r) | tail -2
           git clone -q --depth 1 --branch v0.15.0 https://github.com/umlaeute/v4l2loopback /tmp/loop
           make -C /tmp/loop v4l2loopback.ko 2>&1 | tail -3
           sudo modprobe videodev

@@ -27,7 +27,7 @@ def scene(where=None, width=320, height=240):
     picture = np.full((height, width, 3), 90, np.uint8)
     if where is not None:
         x, y = map(int, where)
-        picture[max(0, y) : y + SIDE, max(0, x) : max(0, x + SIDE)] = RED
+        picture[max(0, y) : max(0, y + SIDE), max(0, x) : max(0, x + SIDE)] = RED
     return picture
 
 
@@ -102,9 +102,15 @@ def sweep(t):
     return (t * 360 - SIDE, 100) if t < 1.0 else None
 
 
+def up_and_down(t):
+    t = t % 1.6
+    return (200 - t * 60, 240 - t * 300) if t < 1.0 else None
+
+
+@pytest.mark.parametrize("path", [sweep, up_and_down])
 @pytest.mark.parametrize("search", [0.01, 0.1, 0.3])
-def test_a_moving_face_is_never_sent_uncovered(search):
-    pictures, state, _ = run(sweep, seconds=4, search=search)
+def test_a_moving_face_is_never_sent_uncovered(search, path):
+    pictures, state, _ = run(path, seconds=4, search=search)
     shown = [p for p in pictures if not is_card(p)]
     assert len(shown) > 30 and any((p == (0, 255, 0)).all(-1).any() for p in shown)
     # What is less than the search itself can see may show at the edge.
@@ -241,7 +247,7 @@ def test_finds_between_slow_searches():
     finds, face = Finds(), Face.from_box(100, 100, 40, 40)
     for when, found in ((10, []), (12, [face]), (14, [])):
         finds.add(when, found)
-    assert [len(finds.at(t)) for t in (10.1, 11, 12, 13, 13.9)] == [1] * 5 and finds.at(15) == []
+    assert [len(finds.at(t, 320, 240)) for t in (10.1, 11, 12, 13, 13.9)] == [1] * 5 and finds.at(15, 320, 240) == []
     assert finds.since == 10 and finds.until == 14
 
 

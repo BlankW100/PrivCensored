@@ -49,15 +49,21 @@ class _Track:
 
     person: int
     seen: list[tuple[float, Face]] = field(default_factory=list)
+    others: np.ndarray = field(default_factory=lambda: np.zeros(2))  # how other faces moved when this one came
 
-    def expected(self, time: float) -> Face:
-        last_time, last = self.seen[-1]
+    @property
+    def speed(self) -> np.ndarray | None:
+        """In picture dots per second, or None for a face that was seen only once."""
         if len(self.seen) < 2:
-            return last
-        before_time, before = self.seen[-2]
-        k = min(2.0, (time - last_time) / max(1e-3, last_time - before_time))
-        (ax, ay), (bx, by) = before.centre, last.centre
-        return replace(last, x=last.x + (bx - ax) * k, y=last.y + (by - ay) * k)
+            return None
+        (t0, one), (t1, other) = self.seen[-2:]
+        return np.subtract(other.centre, one.centre) / max(1e-3, t1 - t0)
+
+    def expected(self, time: float, others: np.ndarray) -> Face:
+        """`others` is how the other faces move. When the camera turns, all move alike."""
+        last_time, last = self.seen[-1]
+        dx, dy = (others if self.speed is None else self.speed) * min(HOLD, time - last_time)
+        return replace(last, x=last.x + float(dx), y=last.y + float(dy))
 
 
 def _near(a: Face, b: Face) -> bool:
@@ -113,10 +119,13 @@ class Finds:
         longest = max(HOLD, 2 * (time - self.until)) if self._times else HOLD
         tracks = [t for t in self._tracks if time - t.seen[-1][0] <= longest]
         free = list(faces)
+        speeds = [track.speed for track in tracks if track.speed is not None]
+        together = np.median(speeds, axis=0) if speeds else np.zeros(2)
+        places = [track.expected(time, together) for track in tracks]
         pairs = sorted(
-            ((float(np.hypot(*np.subtract(t.expected(time).centre, f.centre))), i, j)
-             for i, t in enumerate(tracks) for j, f in enumerate(free)
-             if t.seen[-1][1].kind == f.kind and (_near(t.expected(time), f) or _near(t.seen[-1][1], f))),
+            (float(np.hypot(*np.subtract(places[i].centre, f.centre))), i, j)
+            for i, t in enumerate(tracks) for j, f in enumerate(free)
+            if t.seen[-1][1].kind == f.kind and (_near(places[i], f) or _near(t.seen[-1][1], f))
         )
         used_tracks, used_faces = set(), set()
         for _, i, j in pairs:
@@ -126,11 +135,11 @@ class Finds:
                 tracks[i].seen.append((time, replace(free[j], person=tracks[i].person)))
         for j, face in enumerate(free):
             if j not in used_faces:
-                self._tracks.append(_Track(self._next, [(time, replace(face, person=self._next))]))
+                self._tracks.append(_Track(self._next, [(time, replace(face, person=self._next))], together))
                 self._next += 1
         self._times.append(time)
 
-    def at(self, time: float) -> list[Face]:
+    def at(self, time: float, width: int, height: int) -> list[Face]:
         """Covers for a picture between two searches must suit both of them."""
         i = bisect_right(self._times, time)
         last = self._times[i - 1] if i else -1.0
@@ -140,29 +149,41 @@ class Finds:
             before = next(((t, f) for t, f in reversed(track.seen) if t <= time), None)
             after = next(((t, f) for t, f in track.seen if t > time), None)
             if before and after:
-                covers.append(_between(before[1], after[1], (time - before[0]) / (after[0] - before[0])))
+                cover, near = _between(
+                    before[1], after[1], (time - before[0]) / (after[0] - before[0])), [before[1], after[1]]
             elif after and (after[0] - time <= LEAD or after[0] == coming):
-                covers += self._on_its_way(track.seen[:2], after, after[0] - time)
+                cover, near = self._on_its_way(track, track.seen[:2], after, after[0] - time, True), [after[1]]
             elif before and (time - before[0] <= HOLD or before[0] == last):
-                covers += self._on_its_way(track.seen[-2:], before, time - before[0])
+                cover, near = self._on_its_way(track, track.seen[-2:], before, time - before[0], False), [before[1]]
+            else:
+                continue
+            covers += [cover, *self._at_the_edge(cover, near, width, height)]
         return covers
 
     @staticmethod
-    def _on_its_way(two: list[tuple[float, Face]], nearest: tuple[float, Face], away: float) -> list[Face]:
-        """A face that comes into view or leaves: where it was seen, and where it must be."""
-        face, k = nearest[1], 1.0 + 0.5 * min(LEAD, away)
-        covers = [_grown(face, k)]
+    def _on_its_way(track: _Track, two: list[tuple[float, Face]], nearest: tuple[float, Face], away: float,
+                    coming: bool) -> Face:
+        """Where a face must be just before it is first seen, or after it is lost."""
+        face = _grown(nearest[1], 1.0 + 0.6 * min(LEAD, away))
+        speed = track.others
         if len(two) == 2:
             (t0, one), (t1, other) = two
-            (ax, ay), (bx, by) = one.centre, other.centre
-            back = -1 if nearest[1] is one else 1
-            dx, dy = (back * (b - a) / (t1 - t0) * away for a, b in ((ax, bx), (ay, by)))
-            if max(abs(dx), abs(dy)) > 0.1 * max(face.box_w, face.box_h):
-                steps = min(6, int(np.ceil(np.hypot(dx, dy) / (0.6 * min(face.box_w, face.box_h)))))
-                for i in range(1, steps + 1):
-                    covers.append(replace(covers[0], x=covers[0].x + dx * i / steps, y=covers[0].y + dy * i / steps,
-                                          points=covers[0].points + np.float32([dx, dy]) * i / steps))
-        return covers
+            speed = np.subtract(other.centre, one.centre) / (t1 - t0)
+        dx, dy = (speed * (-min(HOLD, away) if coming else min(HOLD, away))).tolist()
+        return replace(face, x=face.x + dx, y=face.y + dy, points=face.points + np.float32([dx, dy]))
+
+    @staticmethod
+    def _at_the_edge(cover: Face, near: list[Face], width: int, height: int) -> list[Face]:
+        """Of a face that is partly out of the picture only a part was found, so its
+        cover is pushed to that edge as well."""
+        close = 0.03 * max(width, height)
+        x = 0.0 if any(f.x < close for f in near) else width - cover.w if any(
+            f.x + f.w > width - close for f in near) else cover.x
+        y = 0.0 if any(f.y < close for f in near) else height - cover.h if any(
+            f.y + f.h > height - close for f in near) else cover.y
+        if (x, y) == (cover.x, cover.y):
+            return []
+        return [replace(cover, x=x, y=y, points=cover.points + np.float32([x - cover.x, y - cover.y]))]
 
     def forget(self, before: float) -> None:
         for track in self._tracks:
@@ -209,6 +230,7 @@ class Live:
         self.delay, self.threshold, self.fps = delay, threshold, fps
         self.hide_without_face, self.mirror = hide_without_face, mirror
         self.hide_all = False
+        self._outdated = False
         self.outputs: dict[str, Output] = {}
         self.failed_outputs: dict[str, str] = {}  # name -> what went wrong. The window empties it
         self.state = State()
@@ -252,7 +274,8 @@ class Live:
         with self._lock:
             for kind, wanted in (("face", wants_faces), ("body", wants_body)):
                 if wanted(layers) and not wanted(self._layers):
-                    self._finds[kind] = Finds()  # older pictures were not searched for this
+                    self._finds[kind] = Finds()  # older pictures were not searched for this,
+                    self._outdated = True  # and neither was the one that is shown now
             self._layers = [replace(layer) for layer in layers]
 
     def add_output(self, name: str, output: Output) -> None:
@@ -376,6 +399,8 @@ class Live:
                 sent.append(now)
             if frame is not None:
                 self.state.faces = len({(f.kind == 'face', f.person) for f in faces})
+            if self._outdated:
+                self._outdated, picture = False, None
             if why:
                 picture = card(*self._size)
             elif frame is not None:
@@ -409,7 +434,7 @@ class Live:
             while self._frames and self._frames[0][0] <= limit:
                 frame = self._frames.popleft()
             too_new = frame is not None and any(frame[0] < self._finds[kind].since for kind in kinds)
-            faces = [face for kind in kinds for face in self._finds[kind].at(frame[0])] if frame else []
+            faces = [face for kind in kinds for face in self._finds[kind].at(frame[0], *self._size)] if frame else []
             if frame:
                 for finds in self._finds.values():
                     finds.forget(frame[0] - HOLD)
