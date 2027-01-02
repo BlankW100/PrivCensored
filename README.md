@@ -4,23 +4,33 @@
 
 # PrivCensored
 
-**Share the photo, not the person.**
-
-PrivCensored finds faces in photos and videos and censors them. It runs entirely on
-your own PC: no account, no upload, and no network calls from the app.
+A free desktop app that finds and covers faces and 18+ body parts in photos and videos. Everything
+happens on your own PC: no account, no upload, no internet.
 
 ![Before: a painting of six people. After: all six faces are covered with a mosaic](docs/before-after.jpg)
 
 ![The app window, with the picture in the middle, the six faces it found, and the settings](docs/app.jpg)
 
-## Run it (Windows)
+## What it does
 
-1. Install [Python 3.12 or newer](https://www.python.org/downloads/) and tick
-   "Add python.exe to PATH".
-2. Double-click `run.bat`. The first run downloads the libraries. After that it
-   works offline.
+- Finds faces by itself and follows each person through a video.
+- Finds exposed 18+ body parts too. This is off until you turn it on.
+- Covers everyone, or leaves the people you choose visible.
+- Lets you move, resize, add or remove any cover by hand.
+- Saves photos as PNG or JPEG, and videos as MP4, MOV or GIF.
+- Removes hidden data such as location and date. Your original files are never changed.
 
-On macOS or Linux:
+No app finds everything, so **check each export before you share it.**
+
+## Run it
+
+**Windows**
+
+1. Install [Python 3.12 or newer](https://www.python.org/downloads/) and tick "Add python.exe to PATH".
+2. Press **Code > Download ZIP** on this page and unpack it.
+3. Double-click `run.bat`.
+
+**macOS and Linux**
 
 ```
 python3 -m venv .venv
@@ -28,268 +38,32 @@ python3 -m venv .venv
 .venv/bin/python -m privcensored
 ```
 
-## See every style
+The first start downloads the libraries. After that it works offline.
 
-All examples were made with PrivCensored itself, and every style can be adjusted.
+## Examples
+
+Made with PrivCensored itself.
 
 ![Twelve pictures of the Mona Lisa: the original, mosaic with squares, hexagons and dots, solid cover, cover with text, oval cover, safe glitch, real glitch, emoji, own image and blur](docs/styles.jpg)
 
-**The glitch can move,** in videos and as a GIF. Left: safe glitch, which replaces the face. Right: real glitch, which distorts it.
+**Moving glitch:** safe (left) replaces the face, real (right) distorts it.
 
 ![The safe glitch and the real glitch, moving](docs/glitch.gif)
 
-**Cover the full face or only a part of it:**
+**Cover the full face or only a part:**
 
 ![Full face, eyes, mouth, or eyes and mouth](docs/areas.jpg)
 
-**Leave chosen people visible:**
+**Leave someone visible:**
 
 ![Five faces are covered and one stays visible](docs/one-visible.jpg)
 
-**18+ body parts** can have the same styles as faces.
-
 <details>
-<summary>Show the 18+ example (a classical painting, covered)</summary>
+<summary><b>18+ body parts</b> (click to show a classical painting, covered)</summary>
 
 ![A painting of Venus with the chest covered by a solid cover, a mosaic and a blur](docs/body.jpg)
 
 </details>
-
-<sub>The pictures are old paintings in the public domain: Mona Lisa by Leonardo da Vinci, The Syndics by
-Rembrandt, and The Birth of Venus by Sandro Botticelli. No real photos of people are in this project.</sub>
-
-## What it does
-
-- Opens JPG, PNG, WebP, MP4, MOV, MKV, AVI and WebM, one at a time or by folder.
-- Covers the full face, the eyes or the mouth, and follows the tilt of the head,
-  including sideways and upside-down faces in photos.
-- Finds faces that are masked, tilted, sideways or upside down, using two models together.
-- Can also find and cover **exposed 18+ body parts** (breasts, genitals, buttocks). Off by
-  default; covered body parts are ignored.
-  Chests can get one box over both breasts, a box on each, or small nipple covers.
-- Follows each person through a video, and lets you leave chosen people visible.
-- Gives every file its own look. One button copies a look to all files.
-- Searches for faces and for 18+ parts separately. Turn on only what you need with the
-  two large buttons at the top right, and only that
-  search runs.
-- Keeps searching at full speed while minimised, and keeps the PC awake while it is busy.
-- Searches several videos at once in the background, while you work on other files. You choose
-  how much of the PC it may use.
-- Lets you choose between fast and accurate models, from a menu or the options page.
-- Plays videos in the preview with the censoring on, at 0.5x to 4x speed (no sound).
-  Click or drag the timeline to any moment, or skip 5 seconds with the arrow keys.
-- Leaves out metadata such as location, device and dates. Originals are never changed.
-
-| Style | Settings |
-|---|---|
-| Mosaic | Blocks across the face; square, hexagon or dot blocks |
-| Bar / solid cover | Your own text (including Chinese, Japanese and Korean), font, colours, rectangle, rounded or oval |
-| Glitch | Safe (replaces the face) or real (distorts it); moving or frozen |
-| Emoji / own image | Size, tilt, position. "Upload own image..." is in the style and emoji lists; images are cut to a square |
-| Blur | Strength |
-
-Every style also has opacity, size, tilt and position. Faces and 18+ body parts each have their
-own box of settings. A face cover can go over the full face, the eyes, the mouth, or eyes and mouth.
-
-## Checking and adjusting
-
-- Everything found is listed in a row under the picture. Click a card to see where it is.
-  The button below the card covers or uncovers it.
-- In videos each card shows when that face was found, such as `0:02 - 0:05`. Click the time
-  to jump to the moment it first appears.
-- **Adjust a cover:** click it in the picture, then drag it to move it, a square to resize
-  it, or the round handle to turn it. "Reset box" puts it back.
-- **In videos** the change follows the person through the whole video. Change it again at
-  another moment and the cover glides from one position to the other.
-- To report a wrong cover without showing the picture, right-click its card and choose
-  "Copy details for a bug report". It copies only numbers.
-- **Undo** (Ctrl+Z) takes back moving, covering, uncovering, drawing and removing.
-- With faces and body parts in the row, a dropdown shows only one kind. "Cover these" and
-  "Uncover these" then change only that kind.
-- "Draw missed box" adds something that was not found, and asks what it is. In videos the box is followed for up
-  to 10 seconds each way, until it loses the picture or the scene changes.
-- If the app is not sure where the eyes are, an eye or mouth cover grows to the whole face.
-- Press Delete to take the selected file off the list. The file itself is not deleted.
-
-## Export
-
-| | Formats | Size |
-|---|---|---|
-| Videos | MP4 or MOV with sound, GIF without | 1080p, 720p, 480p or 360p, never enlarged |
-| Photos | PNG, JPEG, JPG | Same as the original |
-| Photos with a moving glitch | GIF, a two-second loop | Up to 1080 pixels on the long side |
-
-Export one file, or all of them as separate files or one ZIP. Video GIFs get very
-large, so keep them short and small.
-
-## Looking closely
-
-Scroll with the mouse over the picture to zoom in on that spot, up to 10x. Drag an empty part
-of the picture (or use the middle button) to move around. Scroll out to see everything again.
-F11, the **Full screen** button or a double-click on an empty part shows only the picture. Esc
-goes back.
-
-## Choose a model: fast or accurate
-
-The **Model** button at the bottom left switches with one click. **Options...** shows the same
-choices with explanations. They are remembered, and used for files searched from then on.
-Press **Search again** to repeat a finished file with another model.
-
-**Detector**, for videos. Photos always get the full search.
-
-| | How it looks | Use it for |
-|---|---|---|
-| Light | YuNet, with CenterFace for second opinions, 12 to 24 times a second | Slower PCs, clear faces. Fastest |
-| Standard | Both models together, 12 to 24 times a second | Masks, difficult angles. The default |
-| Thorough | Both models on every frame | Very fast movement. Slowest |
-
-**18+ body parts.** Every match is checked again before it is believed, and dropped if it looks
-more like a foot, an armpit, a belly or something covered.
-
-| | How it works | Use it for |
-|---|---|---|
-| Small | NudeNet 320n finds parts and checks them from several distances | Everyday use. The default |
-| Large | NudeNet 640m also searches, and has the last word | Files that matter. About half as fast |
-
-How they did on small home-made tests, run on an Intel i7: 57 altered copies of three artworks (114 breasts to
-find) and 236 altered ordinary pictures. Real photos and videos will differ.
-
-| | Found | Ordinary pictures with a false match |
-|---|---|---|
-| Without the check (0.8 and older) | 81% | 43 (18%) |
-| Small | 76% | 3 (1%) |
-| Large | 80% | None |
-
-## The engine: fast without any setup
-
-The app finds the fastest way to run the large model on your PC by itself. There is nothing to
-install or set up: no administrator rights, no drivers, no change to PATH. All of it lives in
-the project folder, and nothing goes online.
-
-- **Compact copy.** The large model is stored in 8-bit numbers (INT8) and runs on OpenVINO,
-  which uses the special instructions of recent processors. 26 MB instead of 104.
-- **Loaded once, shared by all.** Every search uses the same copy, on as many threads as the
-  Power setting allows.
-- **Checked before use.** The engine must recognise a known picture on your processor first. If
-  not, the app quietly goes back to the full model on OpenCV: slower, but right.
-- **Offline.** OpenVINO comes with a package that reports usage. The app blocks it, and a test
-  makes sure of that.
-
-18+ searches with the large model on an Intel i7-13620H, using 4 threads:
-
-| | 0.10 | 0.11 |
-|---|---|---|
-| Clip of a nude statue | 2.6 pictures/s | 8.6 pictures/s |
-| Clip without nudity | 11.9 pictures/s | 41.4 pictures/s |
-
-The small models stay in full precision: they gained no speed, and compact copies missed some
-faint faces.
-
-**Use graphics card** in Options (Windows, off by default, experimental) moves the heaviest work
-to the graphics card. The app tests the card first, and uses it only if the results are right
-and faster.
-
-## Power
-
-**Power** sets how much of the processor a search may use: Low (a quarter), Medium (half,
-the default), High or Full. It can be changed during a search. More power also takes more
-memory: with 1080p videos about 1 GB at 4 threads, 2 to 2.5 GB at 8 and up to 4 GB at 12.
-
-## Privacy label
-
-The label rates the current look, not whether every face was found.
-
-- **Strong**: the face is fully replaced (solid cover, safe glitch, full emoji).
-- **Medium**: hidden from people, but software may still recognise it (chunky mosaic, heavy blur).
-- **Weak**: the person may be recognisable (eye or mouth bars, see-through covers, fine mosaic).
-
-## If something goes wrong
-
-If the app crashes, a window says why and shows the log, with buttons to copy it or start again.
-**Start again** brings back your files, what was found and your changes, so nothing has to be
-searched twice. An unfinished export is removed and has to be started again. After a power cut
-or a restart of the PC nothing can be brought back.
-
-Earlier logs are under **Options > Error log**. Logs hold steps and technical details, no pictures.
-
-## What stays on your PC
-
-| | Where | When it goes away |
-|---|---|---|
-| Your originals | Where they were, never changed | Yours to keep or delete |
-| Exports | Where you save them | Yours |
-| Settings: models, power, last export folder | Windows registry, or `~/.config` | Stay |
-| Log of the last session, up to 10 error reports | `%APPDATA%\PrivCensored`, or `~/.local/share` | Replaced by newer ones |
-| Work for recovery after a crash | The same folder, encrypted | When the app closes |
-
-The recovery files hold file names, positions and settings, no pictures. They are encrypted with
-AES-256, and the key exists only in memory while the app runs, so no other program can read them.
-
-Exports carry no location, names, dates, hidden thumbnails, subtitles or extra tracks, and no
-colours hidden under transparent areas. The file name stays part of the new name, and the sound of a
-video is copied as it is, voices included.
-
-## Known limits
-
-- No detector finds every face. **Watch each export before sharing it.**
-- A face that is never clearly seen is not covered. Covers start half a second
-  early and bridge gaps of up to a second, but only once a face has been found.
-- Two models must agree before something counts as a face. Some bags, shirts and patterns
-  still pass. Click "Covered" under their card to uncover them.
-- When a face turns away or slides out of view, its cover follows the movement in the
-  picture for up to 2.5 seconds.
-- When people cross closely in front of each other, their numbers can swap. This
-  matters if one of them is left visible, so check those moments.
-- A person who leaves and comes back, or appears after a cut, counts as someone new.
-- The 18+ search uses a small model. It misses some parts and has some false matches, so never
-  rely on it alone. It says nothing about the age or consent of the people in a picture.
-- A bare chest counts as male, and is left alone, only when a clearly male face is near it.
-  Otherwise it is covered, and can be uncovered by hand.
-- What your settings leave out stays visible, for example breasts if you cover "Genitals". Its card
-  says "Visible". Click that to cover it anyway.
-- Very large photos need a lot of memory, about 3 GB for 48 megapixels.
-- "Nipples only" is an estimate from the breast's position. Check it closely.
-- Upside-down faces are found in photos but mostly missed in videos.
-- Faces in profile, looking down or partly hidden are often missed.
-- Mouth bars are sized for a closed or slightly open mouth. Raise the height for
-  a wide-open one.
-- Only the picture is censored. Voices, clothes and places can identify people too.
-- Animated WebP files are treated as a single picture. HDR video may look washed out.
-
-## How it works
-
-1. **Detect** (`detector.py`): the YuNet and CenterFace models scan each frame at several sizes, to
-   catch both distant and close-up faces. They only understand fairly upright
-   faces, so turned copies are searched too and the best match wins.
-2. **Track** (`tracking.py`, videos): detections are linked into people, using weak
-   matches to bridge difficult frames. The whole video is searched first, so gaps
-   are filled from both sides and covers start before a face is first seen.
-3. **Place** (`effects.py`): five facial points give the head tilt and the eye and
-   mouth positions. Bar sizes follow the face box. If the points look wrong, an eye or mouth cover grows to the
-   whole face.
-4. **Censor** (`effects.py`): each effect is drawn on an upright patch sized to the
-   face, then rotated back into the frame.
-5. **Export** (`media.py`): frames are encoded to a temporary file that is renamed
-   only when complete. If anything fails, the export stops, so an uncensored
-   frame is never written.
-
-## If something goes wrong
-
-Problems are shown in a window and saved in `%APPDATA%\PrivCensored\PrivCensored\errors.log`.
-
-## Tests
-
-```
-pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest
-```
-
-## Roadmap
-
-- [x] Stage 1: app window, photos, videos, all styles, export with sound
-- [x] Stage 2: tracking with look-ahead, per-person choices and fixes in videos
-- [ ] Stage 3: voice changer and word bleeping (several languages) for uploaded videos
-- [ ] Stage 4: live camera, screen recording and OBS output
 
 ## Licence and credits
 
@@ -304,3 +78,6 @@ PrivCensored is free software under the **GNU AGPL-3.0** (see `LICENSE`). Versio
 | [Noto Emoji](https://github.com/googlefonts/noto-emoji) images | `privcensored/emoji/LICENSE` |
 | Qt for Python | LGPL |
 | PyAV, with FFmpeg and x264 | BSD, with GPL parts |
+
+Example pictures, all in the public domain: Mona Lisa by Leonardo da Vinci, The Syndics by Rembrandt,
+and The Birth of Venus by Sandro Botticelli.
