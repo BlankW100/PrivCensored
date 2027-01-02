@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults: {run: {shell: bash}}
@@ -29,8 +29,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q v4l2loopback-dkms linux-headers-$(uname -r) "linux-modules-extra-$(uname -r)" | tail -3
-          sudo modprobe v4l2loopback exclusive_caps=1 card_label=PrivCensored
+          sudo apt-get install -y -q linux-headers-$(uname -r) linux-modules-extra-$(uname -r) | tail -2
+          git clone -q --depth 1 --branch v0.15.0 https://github.com/umlaeute/v4l2loopback /tmp/loop
+          make -C /tmp/loop v4l2loopback.ko 2>&1 | tail -3
+          sudo modprobe videodev
+          sudo insmod /tmp/loop/v4l2loopback.ko exclusive_caps=1 card_label=PrivCensored
+          sleep 1
           sudo chmod a+rw /dev/video*
       - run: |
           python start.py --setup-only
