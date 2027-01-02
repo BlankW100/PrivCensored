@@ -19,7 +19,8 @@ dist/
 *.m4v
 exports/
 !privcensored/emoji/*.png
-!docs/banner.png
+!docs/*.png
+!docs/*.jpg
 
 # Editors
 .vscode/

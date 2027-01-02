@@ -9,6 +9,10 @@
 PrivCensored finds faces in photos and videos and censors them. It runs entirely on
 your own PC: no account, no upload, and no network calls from the app.
 
+![Before: a painting of six people. After: all six faces are covered with a mosaic](docs/before-after.jpg)
+
+![The app window, with the picture in the middle, the six faces it found, and the settings](docs/app.jpg)
+
 ## Run it (Windows)
 
 1. Install [Python 3.12 or newer](https://www.python.org/downloads/) and tick
@@ -60,6 +64,36 @@ Windows and Python 3.13.
 If you use [uv](https://docs.astral.sh/uv): `uv tool run --from FOLDER privcensored` also works,
 with the unpacked folder or the ZIP. It takes the newest libraries that fit, not the exact ones
 that `start.py` uses.
+
+## See every style
+
+All examples were made with PrivCensored itself, and every style can be adjusted.
+
+![Twelve pictures of the Mona Lisa: the original, mosaic with squares, hexagons and dots, solid cover, cover with text, oval cover, safe glitch, real glitch, emoji, own image and blur](docs/styles.jpg)
+
+**The glitch can move,** in videos and as a GIF. Left: safe glitch, which replaces the face. Right: real glitch, which distorts it.
+
+![The safe glitch and the real glitch, moving](docs/glitch.gif)
+
+**Cover the full face or only a part of it:**
+
+![Full face, eyes, mouth, or eyes and mouth](docs/areas.jpg)
+
+**Leave chosen people visible:**
+
+![Five faces are covered and one stays visible](docs/one-visible.jpg)
+
+**18+ body parts** can have the same styles as faces.
+
+<details>
+<summary>Show the 18+ example (a classical painting, covered)</summary>
+
+![A painting of Venus with the chest covered by a solid cover, a mosaic and a blur](docs/body.jpg)
+
+</details>
+
+<sub>The pictures are old paintings in the public domain: Mona Lisa by Leonardo da Vinci, The Syndics by
+Rembrandt, and The Birth of Venus by Sandro Botticelli. No real photos of people are in this project.</sub>
 
 ## What it does
 
