@@ -29,6 +29,7 @@ from .report import note
 DELAYS = {0.4: "Short", 0.8: "Normal", 1.5: "Long"}  # seconds
 LEAD = 0.5  # a cover is there this long before a face is first seen
 HOLD = 0.8  # and stays this long after it was last seen
+FASTEST = 10.0  # face sizes a second. What moves faster counts as someone else
 STUCK = 3.0  # the search has not finished for this long: send the card
 MOST_WAITING = 120  # pictures
 LONGEST = 1280  # pictures are searched at this size
@@ -66,10 +67,13 @@ class _Track:
         return replace(last, x=last.x + float(dx), y=last.y + float(dy))
 
 
-def _near(a: Face, b: Face) -> bool:
-    (ax, ay), (bx, by) = a.centre, b.centre
-    size = max(a.box_w, a.box_h, b.box_w, b.box_h)
-    return iou(a, b) > 0.15 or same_face(a, b) or float(np.hypot(ax - bx, ay - by)) < size * 0.7
+def _apart(a: Face, b: Face) -> float:
+    """How many face sizes lie between them."""
+    return float(np.hypot(*np.subtract(a.centre, b.centre))) / max(a.box_w, a.box_h, b.box_w, b.box_h)
+
+
+def _near(a: Face, b: Face, most: float = 0.7) -> bool:
+    return iou(a, b) > 0.15 or same_face(a, b) or _apart(a, b) < most
 
 
 def _grown(face: Face, k: float) -> Face:
@@ -125,7 +129,7 @@ class Finds:
         pairs = sorted(
             (float(np.hypot(*np.subtract(places[i].centre, f.centre))), i, j)
             for i, t in enumerate(tracks) for j, f in enumerate(free)
-            if t.seen[-1][1].kind == f.kind and (_near(places[i], f) or _near(t.seen[-1][1], f))
+            if t.seen[-1][1].kind == f.kind and (_near(places[i], f) or _near(t.seen[-1][1], f, 0.7 + FASTEST * min(0.3, time - t.seen[-1][0])))
         )
         used_tracks, used_faces = set(), set()
         for _, i, j in pairs:
@@ -151,6 +155,8 @@ class Finds:
             if before and after:
                 cover, near = _between(
                     before[1], after[1], (time - before[0]) / (after[0] - before[0])), [before[1], after[1]]
+                if _apart(before[1], after[1]) > 1:
+                    covers += near  # a jump this large could also be two people
             elif after and (after[0] - time <= LEAD or after[0] == coming):
                 cover, near = self._on_its_way(track, track.seen[:2], after, after[0] - time, True), [after[1]]
             elif before and (time - before[0] <= HOLD or before[0] == last):
@@ -176,7 +182,7 @@ class Finds:
     def _at_the_edge(cover: Face, near: list[Face], width: int, height: int) -> list[Face]:
         """Of a face that is partly out of the picture only a part was found, so its
         cover is pushed to that edge as well."""
-        close = 0.03 * max(width, height)
+        close = 0.6 * max(cover.box_w, cover.box_h)
         x = 0.0 if any(f.x < close for f in near) else width - cover.w if any(
             f.x + f.w > width - close for f in near) else cover.x
         y = 0.0 if any(f.y < close for f in near) else height - cover.h if any(

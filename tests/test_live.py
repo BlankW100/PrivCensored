@@ -56,9 +56,10 @@ class PretendCamera:
 class PretendSearch:
     def __init__(self, seconds=0.03):
         self.seconds, self.broken = seconds, False
+        self.chance = np.random.default_rng(1)
 
     def detect_video(self, picture):
-        time.sleep(self.seconds)
+        time.sleep(self.seconds * self.chance.uniform(0.5, 2.5))  # never equally fast
         while self.broken:
             time.sleep(0.01)
         rows, columns = np.where((picture[..., 2] > 200) & (picture[..., 1] < 60))

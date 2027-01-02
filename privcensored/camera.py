@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 QUALITIES = {480: (640, 480), 720: (1280, 720), 1080: (1920, 1080)}
-OUR_OUTPUTS = ("obs virtual camera", "obs-camera")  # what we send to must not be what we read from
+OUR_OUTPUTS = ("obs virtual camera", "obs-camera", "privcensored")  # what we send to must not be what we read from
 SILENT = 5.0  # seconds without a picture until the camera counts as lost
 
 
