@@ -155,6 +155,7 @@ class LookSection(Section):
     layers: list[Layer] = []
     person: Card | None = None
     only = False  # change the look of `person` only
+    people = True  # can single people have a look of their own?
     own_shown = False  # does the page say that this is a look of their own?
     others = 0  # how many people have their own look
 
@@ -299,6 +300,8 @@ class LookSection(Section):
 
     def _scope(self, form) -> None:
         """Whose look is changed here."""
+        if not self.people:
+            return
         everyone = "faces" if self.key == "face" else "parts"
         name = self.person.name if self.person else ""
         scope = Segments({True: f"Only {name}" if name else "Only one",

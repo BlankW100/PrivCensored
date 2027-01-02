@@ -36,7 +36,12 @@ GROUPS = {
         ("Ctrl+Shift+Z  Ctrl+Y", "Redo"),
         ("Ctrl+E", "Export"),
         ("Delete", "In the row of files: take the file off the list"),
+        ("Ctrl+1  Ctrl+2", "Files, live camera"),
         ("?", "This list"),
+    ],
+    "Live camera": [
+        ("H", "Hide everything, or show it again"),
+        ("R", "Record, or stop"),
     ],
 }
 
@@ -51,7 +56,7 @@ class ShortcutSheet(QDialog):
         box.addWidget(QLabel("They do nothing while you type in a field.", objectName="hint"))
         columns = QHBoxLayout()
         columns.setSpacing(32)
-        for names in (("Cover", "Picture"), ("Video", "Everything")):
+        for names in (("Cover", "Picture"), ("Video", "Everything", "Live camera")):
             column = QVBoxLayout()
             column.setSpacing(6)
             for name in names:

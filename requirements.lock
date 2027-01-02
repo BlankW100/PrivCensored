@@ -234,6 +234,15 @@ cryptography==51.0.1 ; platform_machine != 'x86_64' or sys_platform != 'darwin' 
     --hash=sha256:f6fd4281d300fcdae8e26c8de037ad750eebba51a167199542d3b231992945eb \
     --hash=sha256:f9c18c710877eb0207015c39cc5bb13d923072e3410fa21c0f8dbccd78ca4ef7 \
     --hash=sha256:fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd
+cv2-enumerate-cameras==1.4.0 ; sys_platform == 'win32' \
+    --hash=sha256:0dcc60c0cc1638bbfb381d0430391d3aabb70324e5eef338d018831207813060 \
+    --hash=sha256:791e7f68c5d62c3c22861c53f87b1174f6aa663eeceef8a43fab17ca80fb099c \
+    --hash=sha256:9c5cd79dd6e8d2b6450e40bb208d968f50976cf15f276c5e10c9880498e23b25 \
+    --hash=sha256:c6bb01c203813ad3009f504a1bd914efb691174fecd9e99b42e21b8b9d522039 \
+    --hash=sha256:d6f39a236e15cc1bddf00e852a4c6bdfea94d3eebb2d3213848bb5c4036b0689 \
+    --hash=sha256:d7282a37bd340bd63b65950b9fb8e6c2fc7dd5b9141f6cfbb77bf37507932bbe \
+    --hash=sha256:ef3db06a004ada2e82b62efaac69f37223f1505b64954bf0f838d21f4cf237cc \
+    --hash=sha256:fb6312124060093227ff82f0c4a0ff4161b576e9bfcd6bbbafc63b5b0c4788c3
 flatbuffers==26.12.11 ; python_full_version < '3.15' and platform_machine != 'ARM64' and sys_platform == 'win32' \
     --hash=sha256:9b2ec241bf7e98b82efd06f422308af4a47e5dbe920997caa4debc7318d532ca \
     --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3

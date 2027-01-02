@@ -1,0 +1,38 @@
+name: Virtual camera
+
+on:
+  push:
+    branches: [live-camera, try-together]
+
+permissions:
+  contents: read
+
+jobs:
+  send-and-read-back:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.13"}
+      - name: OBS Studio (Windows)
+        if: runner.os == 'Windows'
+        run: choco install obs-studio -y --no-progress | tail -5
+      - name: v4l2loopback (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q v4l2loopback-dkms linux-headers-$(uname -r) "linux-modules-extra-$(uname -r)" | tail -3
+          sudo modprobe v4l2loopback exclusive_caps=1 card_label=PrivCensored
+          sudo chmod a+rw /dev/video*
+      - run: |
+          python start.py --setup-only
+          P=$(python -c 'import start; print(start.python_in(start.environments()[0][1]).as_posix())')
+          "$P" tests/virtual_camera_check.py

@@ -147,8 +147,8 @@ class Searches:
     def _search_next(self) -> None:
         """Start as many searches as allowed, the open file first."""
         self._search_photos()
-        if self.worker:
-            return
+        if self.worker or self.live_page.on:
+            return  # the live picture needs the processor. Videos that are being searched go on
         waiting = [
             (file, kind) for file in self.media for kind in file.waiting
             if (file.path, kind) not in self.searchers
@@ -177,7 +177,7 @@ class Searches:
         )
 
     def _stay_awake(self) -> None:
-        stay_awake(bool(self.searchers or self.worker))
+        stay_awake(bool(self.searchers or self.worker or self.live_page.on))
 
     def _stop_searches(self, path: Path, keep: tuple[str, ...] = ()) -> None:
         for kind in KIND_NAMES.keys() - set(keep):

@@ -14,7 +14,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar,
-    QPushButton, QVBoxLayout, QWidget,
+    QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .. import __version__, recovery
@@ -34,6 +34,7 @@ from .file_strip import FileStrip, PictureTask, StripPainter
 from .found_list import SIDE, FoundList
 from .icons import DARK, icon
 from .lanes import FIRST_HEIGHT, WhoAndWhen
+from .live_page import LivePage
 from .look_panel import LookPanel
 from .model import KIND_NAMES, MediaFile, copy_look
 from .moments import Moments
@@ -49,7 +50,7 @@ from .session import Session
 from .shortcuts import ShortcutSheet
 from .track_workers import AnalysisWorker, FollowWorker, GpuTestWorker
 from .transport import Transport
-from .widgets import button, finish_typing, keep_focus, restyle
+from .widgets import Segments, button, finish_typing, keep_focus, restyle
 
 MISSING_IMAGE = "Your own image was moved or deleted, so a black cover is shown. Upload it again."
 SAME_CHANGE = 1.0  # seconds in which more of the same change is one step for Undo
@@ -159,9 +160,19 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         root = QVBoxLayout(body)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        files = QWidget()
+        inside = QVBoxLayout(files)
+        inside.setContentsMargins(0, 0, 0, 0)
+        inside.setSpacing(0)
+        inside.addLayout(middle, 1)
+        inside.addWidget(self.strip)
+        self.live_page = LivePage(self.settings)
+        self.live_page.changed.connect(self._camera_changed)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(files)
+        self.pages.addWidget(self.live_page)
         root.addWidget(self.header)
-        root.addLayout(middle, 1)
-        root.addWidget(self.strip)
+        root.addWidget(self.pages, 1)
         self.setCentralWidget(body)
         self.around = (self.header, self.left, self.panel, self.strip)  # hidden in full screen
         keep_focus(self)
@@ -180,6 +191,12 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         row.setContentsMargins(16, 0, 16, 0)
         row.setSpacing(10)
         row.addWidget(QLabel("PrivCensored", objectName="title"))
+        self.places = Segments({"files": "Files", "live": "Live camera"}, "Work on")
+        self.places.setToolTip("Photos and videos (Ctrl+1), or the live camera (Ctrl+2)")
+        self.places.setFixedWidth(220)
+        self.places.show_value("files")
+        self.places.chosen.connect(self._open_place)
+        row.addWidget(self.places)
         self.promise = QLabel("Offline. Your originals are never changed.", objectName="hint")
         row.addWidget(self.promise)
         self.progress = QProgressBar()
@@ -200,6 +217,32 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         for one in (self.model_button, options, self.keys_button, self.export_button):
             row.addWidget(one)
         return header
+
+    def _open_place(self, place: str) -> None:
+        """Files or live camera. The camera goes on while files are open, and the other way round."""
+        live = place == "live"
+        if live and not self.at_live and self.live_page.camera.currentData() is None:
+            self.live_page.look_for_cameras()
+        self.places.show_value(place)
+        if live and self.player:
+            self._play_or_pause()
+        self.pages.setCurrentWidget(self.live_page if live else self.pages.widget(0))
+        self._update_state()
+        self._make_room()
+        finish_typing()
+        (self.live_page.feed if live else self.preview).setFocus()
+
+    @property
+    def at_live(self) -> bool:
+        return self.pages.currentWidget() is self.live_page
+
+    def _camera_changed(self) -> None:
+        on = self.live_page.on
+        tab = self.places.buttons["live"]
+        tab.setText("\u25cf Camera is on" if on else "Live camera")
+        restyle(tab, live=on)
+        self._stay_awake()
+        self._search_next()
 
     def _left(self) -> QFrame:
         left = QFrame(objectName="left")
@@ -309,8 +352,9 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         left, right = (226, 286) if width < 1240 else (236, 296) if width < 1700 else (250, 328)
         self.left.setFixedWidth(left)
         self.panel.setFixedWidth(right)
+        self.live_page.set_room(left, right)
         self.lanes.left = left if not self.full else 60
-        self.promise.setVisible(width >= 1240 and not self.worker)
+        self.promise.setVisible(width >= 1400 and not self.worker)
         self.found.set_low(low)
         self.how_much.set_low(low)
         height = self.height() - (0 if self.full else 48 + self.strip.sizeHint().height())
@@ -325,6 +369,15 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
     def keyPressEvent(self, event) -> None:
         """Keys that the control with the focus had no use for. Fields and lists come first."""
         key, held = event.key(), event.modifiers()
+        if held & Qt.KeyboardModifier.ControlModifier and key in (Qt.Key.Key_1, Qt.Key.Key_2):
+            self._open_place("files" if key == Qt.Key.Key_1 else "live")
+            return
+        if self.at_live:
+            if event.text() == "?":
+                self._show_shortcuts()
+            elif held or event.isAutoRepeat() or not self.live_page.key(key):
+                super().keyPressEvent(event)
+            return
         typing = isinstance(QApplication.focusWidget(), QLineEdit)
         if held & Qt.KeyboardModifier.ControlModifier:
             shift = held & Qt.KeyboardModifier.ShiftModifier
@@ -409,6 +462,8 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         self.add_files([url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()])
 
     def add_files(self, paths) -> None:
+        if self.at_live:
+            self._open_place("files")
         known = {file.path for file in self.media}
         first = None
         for path in expand_paths(paths):
@@ -1057,7 +1112,11 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         self.export_button.setEnabled(busy or self.file is not None)
         self.progress.setVisible(busy)
         self.spacer.setVisible(not busy)
-        self.promise.setVisible(not busy and self.width() >= 1240)
+        self.promise.setVisible(not busy and self.width() >= 1400)
+        self.promise.setText("Nothing leaves this PC unless you send it." if self.at_live else
+                             "Offline. Your originals are never changed.")
+        self.model_button.setVisible(not self.at_live)
+        self.export_button.setVisible(busy or not self.at_live)
         if info:
             self._update_info()
 
@@ -1084,9 +1143,15 @@ class MainWindow(Searches, Playback, Moments, Exporting, Session, QMainWindow):
         ) != QMessageBox.StandardButton.Yes:
             event.ignore()
             return
+        if self.live_page.on and self.isVisible() and QMessageBox.question(
+            self, "PrivCensored", "The camera is on. Turn it off and close?"
+        ) != QMessageBox.StandardButton.Yes:
+            event.ignore()
+            return
         if not self.full:
             self.settings.setValue("window", self.saveGeometry())
         self.hide()  # the rest can take a moment
+        self.live_page.end()
         for timer in (self.save_timer, self.render_timer, self.seek_timer, self.detect_timer, self.strip_timer,
                       self.glitch_timer):
             timer.stop()  # or they would start a thread again

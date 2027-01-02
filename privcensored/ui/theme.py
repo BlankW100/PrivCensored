@@ -24,6 +24,9 @@ QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: 
 QLabel#title { font-size: 15px; font-weight: 700; }
 QLabel#heading { font-weight: 600; color: #ffffff; }
 QLabel#hint { color: @MUTED; font-size: 12px; }
+QLabel#hint[look="warn"] { color: @AMBER; }
+QPushButton#segment[live="true"] { color: #ff9d94; font-weight: 700; }
+QPushButton#segment[live="true"]:checked { color: #b3261e; }
 QLabel#info { color: #c3c9cc; padding: 5px 14px; }
 QLabel#info[look="warn"] { color: @AMBER; }
 QLabel#info[look="check"] { color: @CHECK; font-weight: 600; }
@@ -95,6 +98,9 @@ QComboBox:focus { border: 2px solid #ffffff; }
 QComboBox::drop-down { border: 0; width: 18px; }
 QComboBox::down-arrow { image: none; }
 QComboBox QAbstractItemView { background: #23272a; border: 1px solid @EDGE; selection-background-color: #23776c; }
+QTabWidget::pane { border: 1px solid @LINE; border-radius: 6px; }
+QTabBar::tab { background: transparent; color: @MUTED; padding: 7px 14px; border: 0; }
+QTabBar::tab:selected { color: #ffffff; font-weight: 600; border-bottom: 2px solid @TEAL; }
 QCheckBox { min-height: 26px; spacing: 8px; }
 QRadioButton { min-height: 24px; spacing: 8px; }
 QCheckBox::indicator, QRadioButton::indicator {
