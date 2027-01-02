@@ -42,6 +42,7 @@ def _open_window(again: bool) -> int:
     from PySide6.QtWidgets import QApplication
 
     from .power import no_crash_dumps, run_at_full_speed
+    from .ui.app_icon import set_app_icon
     from .ui.main_window import MainWindow
     from .ui.theme import apply_theme
 
@@ -50,6 +51,7 @@ def _open_window(again: bool) -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("PrivCensored")
     app.setOrganizationName("PrivCensored")
+    set_app_icon(app)
     apply_theme(app)
     show_errors()
     alive = QTimer(interval=1000)

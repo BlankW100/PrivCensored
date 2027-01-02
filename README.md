@@ -1,4 +1,10 @@
+<p align="center">
+  <img src="docs/banner.png" width="1280" alt="PrivCensored: Share the photo, not the person. By Blue">
+</p>
+
 # PrivCensored
+
+**Share the photo, not the person.**
 
 PrivCensored finds faces in photos and videos and censors them. It runs entirely on
 your own PC: no account, no upload, and no network calls from the app.

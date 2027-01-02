@@ -1247,3 +1247,15 @@ def test_long_and_odd_names(tmp_path):
         assert target.exists() and output_path(tmp_path / f"{name}.jpg", tmp_path, ".png") != target
     (tmp_path / "my.clip.png").touch()
     assert free_path(tmp_path, "my.clip", ".png").name == "my.clip_2.png"
+
+
+def test_the_program_has_its_icon(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from privcensored.ui.app_icon import set_app_icon
+
+    app = QApplication.instance() or QApplication([])
+    set_app_icon(app)
+    sizes = {size.width() for size in app.windowIcon().availableSizes()}
+    assert {16, 32, 48, 256} <= sizes
