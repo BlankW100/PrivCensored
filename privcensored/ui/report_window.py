@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import report
+from .app_icon import set_app_icon
 from .theme import apply_theme
 from .widgets import ComboBox
 
@@ -65,6 +66,7 @@ class ReportWindow(QDialog):
 def show_crash(reason: str, log: str, work_kept: bool = True) -> bool:
     """After the app is gone. True to start it again."""
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    set_app_icon(app)
     apply_theme(app)
     window = ReportWindow(
         "PrivCensored closed unexpectedly",
